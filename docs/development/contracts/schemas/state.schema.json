@@ -39,5 +39,8 @@
     "last_command_id",
     "timestamp"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {"properties": {"active_path": {"const": "B"}}},
+  "then": {"properties": {"last_command_id": {"type": "string"}}},
+  "else": {"properties": {"last_command_id": {"type": "null"}}}
 }

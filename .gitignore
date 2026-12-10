@@ -1,0 +1,21 @@
+# Local credentials and deployment settings
+.env
+.env.*
+!.env.example
+/config/settings.local.json
+/config/secrets/
+*_cred.json
+/controller/.config.runtime.json
+/controller/.config.users.json
+
+# Python, Node.js and generated runtime data
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+/runtime/
+/controller/.node-red/

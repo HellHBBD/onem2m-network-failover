@@ -1,0 +1,92 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Network Failover Dashboard and Test API",
+    "version": "0.3.0",
+    "description": "Controlled same-origin local deployment only. Public reads require no token. Internal lifecycle interfaces are in docs/development/CONTRACT.md §8."
+  },
+  "servers": [{"url": "http://127.0.0.1:1880"}],
+  "paths": {
+    "/api/status": {
+      "get": {
+        "operationId": "status",
+        "description": "Return the current ready run snapshot. Before the first telemetry, latest_telemetry is null. An unobserved state is represented by null active_path, last_command_id and state_timestamp. During an otherwise healthy run retain the last accepted telemetry even when stale; clients evaluate its timestamp and each measured_at at display time. active_path is the last observed Device State, not a health claim. updated_at is the snapshot update time, not a replacement for the sample times. last_command_id follows observed state, whereas pending_command_id identifies the unresolved command in PENDING or UNKNOWN. If infrastructure is unavailable, return 503 rather than presenting a cached snapshot as current.",
+        "security": [],
+        "responses": {
+          "200": {"description": "Ready run snapshot", "content": {"application/json": {"schema": {"$ref": "./schemas/status.schema.json"}}}},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/telemetry": {
+      "get": {
+        "operationId": "telemetry_response",
+        "description": "Return up to limit most recent accepted unique samples for the current ready run, in ascending sequence order. Use items=[] when empty. Accepted samples that have since aged out remain historical observations. Multiple limit parameters or a non-integer/out-of-range limit produce 400.",
+        "security": [],
+        "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 600, "default": 60}}],
+        "responses": {
+          "200": {"description": "Current-run telemetry history, possibly empty", "content": {"application/json": {"schema": {"$ref": "./schemas/telemetry-response.schema.json"}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequest"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "operationId": "events_response",
+        "description": "Project current-run Controller alarm/audit records per CONTRACT §5. Sort by timestamp instant ascending, then event_id ascending by Unicode code point; return the last limit rows in that order. Use items=[] when empty. Keep command_id for command-correlated events. Multiple limit parameters or a non-integer/out-of-range limit produce 400.",
+        "security": [],
+        "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}}],
+        "responses": {
+          "200": {"description": "Current-run event history, possibly empty", "content": {"application/json": {"schema": {"$ref": "./schemas/events-response.schema.json"}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequest"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/test/reset": {
+      "post": {
+        "operationId": "reset_response",
+        "description": "In test mode, coordinate a fresh run. May recover an unready run only after verified startup per CONTRACT §8; cold startup or detected peer failure requires operator start. Return 200 only when both services are ready on the new run. Validate in order: test mode, token, body, conflicting lifecycle/scenario operation, startup eligibility, dependencies. Never report ready on partial reset.",
+        "security": [{"TestToken": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
+        "responses": {
+          "200": {"description": "New coordinated run ready", "content": {"application/json": {"schema": {"$ref": "./schemas/reset-response.schema.json"}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/TestDisabled"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/test/scenario": {
+      "post": {
+        "operationId": "scenario_response",
+        "description": "Apply a test scenario to the specified ready run; 200 acknowledges injection only. Validate in order: test mode, token, body, conflicting lifecycle/scenario operation, readiness/dependencies, then run match. A different run on a ready service is 409.",
+        "security": [{"TestToken": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "./schemas/scenario-request.schema.json"}}}},
+        "responses": {
+          "200": {"description": "Scenario applied", "content": {"application/json": {"schema": {"$ref": "./schemas/scenario-response.schema.json"}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/TestDisabled"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "TestToken": {"type": "apiKey", "in": "header", "name": "X-Test-Token"}
+    },
+    "responses": {
+      "InvalidRequest": {"description": "INVALID_REQUEST: missing, malformed or unsupported input", "content": {"application/json": {"schema": {"$ref": "./schemas/error.schema.json"}}}},
+      "Unauthorized": {"description": "UNAUTHORIZED: missing or invalid test token", "content": {"application/json": {"schema": {"$ref": "./schemas/error.schema.json"}}}},
+      "TestDisabled": {"description": "TEST_DISABLED: test mode off, regardless of token", "content": {"application/json": {"schema": {"$ref": "./schemas/error.schema.json"}}}},
+      "Conflict": {"description": "CONFLICT: current run does not match or a mutually exclusive lifecycle/scenario operation is in progress", "content": {"application/json": {"schema": {"$ref": "./schemas/error.schema.json"}}}},
+      "Unavailable": {"description": "DEPENDENCY_UNAVAILABLE when a required dependency failure is known; otherwise NOT_READY while initialization or recovery is incomplete. No stale success response.", "content": {"application/json": {"schema": {"$ref": "./schemas/error.schema.json"}}}}
+    }
+  }
+}

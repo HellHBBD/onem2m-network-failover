@@ -158,6 +158,10 @@
       }
     },
     {
+      "if": {"properties": {"stage": {"const": "COMMAND_EXECUTED"}}},
+      "then": {"properties": {"outcome": {"enum": ["OK", "FAILED"]}}}
+    },
+    {
       "if": {
         "properties": {
           "stage": {

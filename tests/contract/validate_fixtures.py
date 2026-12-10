@@ -9,8 +9,9 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMAS = ROOT / "contracts" / "schemas"
-FIXTURES = ROOT / "contracts" / "fixtures"
+CONTRACTS = ROOT / "docs" / "development" / "contracts"
+SCHEMAS = CONTRACTS / "schemas"
+FIXTURES = CONTRACTS / "fixtures"
 BASE = "https://contracts.invalid/onem2m/"
 
 
@@ -53,7 +54,8 @@ def semantics(name, value):
             require(all(a["sequence"] < b["sequence"] for a, b in zip(items, items[1:])),
                     "duplicate or unordered sequence")
         else:
-            require(all(dt(a["timestamp"]) <= dt(b["timestamp"]) for a, b in zip(items, items[1:])),
+            keys = [(dt(x["timestamp"]), x["event_id"]) for x in items]
+            require(all(a < b for a, b in zip(keys, keys[1:])),
                     "unordered events")
 
 
@@ -89,6 +91,22 @@ def main():
     trace(data)
     print("PASS: example trace consistency")
 
+    variants = [
+        ("state", {"active_path": "A", "last_command_id": None}),
+        ("ack", {"status": "FAILED", "active_path": "A"}),
+        ("status", {"active_path": "A", "control_status": "IDLE", "last_command_id": None, "latest_telemetry": None}),
+        ("status", {"control_status": "UNKNOWN", "pending_command_id": data["command"]["command_id"]}),
+        ("measurement", {"source": "device", "stage": "COMMAND_EXECUTED", "outcome": "FAILED"}),
+        ("measurement", {"stage": "CONTROL_TIMEOUT", "outcome": "TIMEOUT"}),
+        ("telemetry-response", {"items": []}),
+        ("events-response", {"items": []}),
+    ]
+    for name, amendments in variants:
+        value = {**data[name], **amendments}
+        validators[name].validate(value)
+        semantics(name, value)
+    print(f"PASS: {len(variants)} positive boundary variants")
+
     def reject(name, label, mutate):
         v = deepcopy(data[name])
         mutate(v)
@@ -102,8 +120,13 @@ def main():
 
     cases = [
         ("ack", "SUCCESS with path A", lambda v: v.update(active_path="A")),
+        ("ack", "FAILED with path B", lambda v: v.update(status="FAILED")),
+        ("state", "B state without applied command", lambda v: v.update(last_command_id=None)),
+        ("state", "A state with applied command", lambda v: v.update(active_path="A")),
         ("status", "SUCCESS missing applied command", lambda v: v.update(last_command_id=None)),
         ("status", "SUCCESS missing path", lambda v: v.update(active_path=None, state_timestamp=None)),
+        ("status", "UNKNOWN observes B without applied command", lambda v: v.update(control_status="UNKNOWN", pending_command_id="cmd", last_command_id=None)),
+        ("status", "IDLE observes A with applied command", lambda v: v.update(control_status="IDLE", active_path="A")),
         ("status", "PENDING missing command", lambda v: v.update(control_status="PENDING")),
         ("status", "terminal state with pending command", lambda v: v.update(pending_command_id="unexpected")),
         ("status", "wrong telemetry run", lambda v: v["latest_telemetry"].update(run_id="other")),
@@ -114,10 +137,12 @@ def main():
         ("telemetry-response", "history duplicate", lambda v: v["items"].append(deepcopy(v["items"][0]))),
         ("telemetry-response", "history duplicate sequence different ID", lambda v: v["items"].append({**v["items"][0], "event_id":"other"})),
         ("events-response", "event wrong run", lambda v: v["items"][0].update(run_id="other")),
+        ("events-response", "equal event timestamps in wrong ID order", lambda v: v["items"].append({**v["items"][0], "event_id": "aaa"})),
         ("command", "unsupported reverse switch", lambda v: v.update(from_path="B", target_path="A")),
         ("measurement", "missing command correlation", lambda v: v.update(command_id=None)),
         ("measurement", "incorrect stage source", lambda v: v.update(source="device")),
         ("measurement", "incorrect timeout outcome", lambda v: v.update(stage="CONTROL_TIMEOUT")),
+        ("measurement", "execution marked as timeout", lambda v: v.update(source="device", stage="COMMAND_EXECUTED", outcome="TIMEOUT")),
     ]
     for case in cases:
         reject(*case)
@@ -131,23 +156,35 @@ def main():
         raise ValueError("Unexpected acceptance of mismatched trace")
 
     # File uses JSON-compatible YAML; validate local refs without network.
-    api = load(ROOT / "contracts" / "openapi.yaml")
-    expected = {"/api/status": "get", "/api/telemetry": "get", "/api/events": "get", "/api/test/reset": "post", "/api/test/scenario": "post"}
+    api = load(CONTRACTS / "openapi.yaml")
+    expected = {
+        "/api/status": ("get", {"200", "503"}),
+        "/api/telemetry": ("get", {"200", "400", "503"}),
+        "/api/events": ("get", {"200", "400", "503"}),
+        "/api/test/reset": ("post", {"200", "400", "401", "403", "409", "503"}),
+        "/api/test/scenario": ("post", {"200", "400", "401", "403", "409", "503"}),
+    }
     require(api["openapi"] == "3.1.0" and set(api["paths"]) == set(expected), "API path mismatch")
     def check_refs(obj):
         if isinstance(obj, dict):
             if "$ref" in obj:
                 ref = obj["$ref"]
-                require(ref.startswith("./schemas/") and ref[len("./schemas/"):] in schemas, f"unresolved API ref {ref}")
+                schema_prefix = "./schemas/"
+                response_prefix = "#/components/responses/"
+                require(
+                    (ref.startswith(schema_prefix) and ref[len(schema_prefix):] in schemas)
+                    or (ref.startswith(response_prefix) and ref[len(response_prefix):] in api["components"]["responses"]),
+                    f"unresolved API ref {ref}",
+                )
             for val in obj.values():
                 check_refs(val)
         elif isinstance(obj, list):
             for val in obj:
                 check_refs(val)
     check_refs(api)
-    for path, method in expected.items():
+    for path, (method, responses) in expected.items():
         operation = api["paths"][path][method]
-        require(set(operation["responses"]) == {"200", "400", "401", "403", "409", "503"}, "response mismatch")
+        require(set(operation["responses"]) == responses, f"response mismatch: {path}")
         require(operation["security"] == ([{"TestToken": []}] if method == "post" else []), "test token mismatch")
     print("PASS: OpenAPI local references, paths, response codes and token declarations")
     print(f"{len(data)} schema/fixture pairs, {len(cases)+1} negative cases passed; no runtime tests executed.")

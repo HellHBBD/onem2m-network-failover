@@ -54,6 +54,7 @@
           }
         }
       },
+      "else": {"properties": {"active_path": {"const": "A"}}},
       "then": {
         "properties": {
           "active_path": {

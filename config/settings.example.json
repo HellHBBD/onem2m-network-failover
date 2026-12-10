@@ -1,5 +1,6 @@
 {
   "cse_base_url": "http://127.0.0.1:8080/EXAMPLE_CSE_BASE_REPLACE",
+  "bind_host": "127.0.0.1",
   "controller_url": "http://127.0.0.1:1880",
   "device_url": "http://127.0.0.1:8001",
   "device_ae_name": "Network_Device",

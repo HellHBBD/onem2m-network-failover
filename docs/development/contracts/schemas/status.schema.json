@@ -107,15 +107,7 @@
       },
       "then": {
         "properties": {
-          "active_path": {
-            "const": "B"
-          },
-          "last_command_id": {
-            "type": "string"
-          },
-          "state_timestamp": {
-            "type": "string"
-          }
+          "active_path": {"const": "B"}
         }
       }
     },
@@ -146,30 +138,18 @@
       }
     },
     {
-      "if": {
-        "properties": {
-          "active_path": {
-            "type": "null"
-          }
-        }
-      },
+      "if": {"properties": {"active_path": {"const": "B"}}},
       "then": {
-        "properties": {
-          "state_timestamp": {
-            "type": "null"
-          },
-          "last_command_id": {
-            "type": "null"
-          }
-        }
+        "properties": {"last_command_id": {"type": "string"}}
       },
       "else": {
-        "properties": {
-          "state_timestamp": {
-            "type": "string"
-          }
-        }
+        "properties": {"last_command_id": {"type": "null"}}
       }
+    },
+    {
+      "if": {"properties": {"active_path": {"type": "null"}}},
+      "then": {"properties": {"state_timestamp": {"type": "null"}}},
+      "else": {"properties": {"state_timestamp": {"type": "string"}}}
     }
   ]
 }
