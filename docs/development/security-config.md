@@ -12,16 +12,37 @@
 | `OM2M_CONTROLLER_ORIGINATOR`, `OM2M_CONTROLLER_AUTH_HEADERS` | 僅 Controller 執行程序。 |
 | `OM2M_VIEWER_ORIGINATOR`, `OM2M_VIEWER_AUTH_HEADERS` | 僅 A 的 CSE 授權測試，不提供給瀏覽器。 |
 | `TEST_MODE` | `true` 或 `false`；預設 `false`。Device/Controller 設定一致。 |
+| `TELEMETRY_ACQUISITION_MODE` | Controller startup only: `notification` (default) or `polling`. Reject unknown values and reject `polling` unless `TEST_MODE=true`. See the [experimental acquisition contract](CONTRACT.md#experimental-telemetry-acquisition). |
 | `INTERNAL_TOKEN` | B 的兩程序與 A 的啟停工具使用；無預設，必須非空。對應 `X-Internal-Token`。 |
 | `TEST_TOKEN` | TEST_MODE=true 時 Node-RED 與 C 的本機 CLI 使用；非空且與 INTERNAL_TOKEN 不同。對應 `X-Test-Token`。 |
 
 各角色 `*_AUTH_HEADERS` 若使用，為字串到字串的 JSON 物件；只在已驗證 CSE 接受該機制時配置，不得蓋寫協定標頭。若平台要求憑證或 CA，由 A 在本機執行環境配置，不能略過伺服器驗證。秘密透過程序環境或未版控的 Node-RED credential store 注入，禁止寫入 flow、靜態網站、測量檔或稽核訊息。
 
+**W13 credentials:** the final deployment must not use default or shared administrator/runtime credentials. Provision independent Device and Controller AE identities, separate from the administrator and Viewer. Never embed keys or certificates in application source or flows; supply deployment material out of band and keep local credentials, private keys and deployment certificates in ignored locations (e.g. `config/secrets/`). Verify exclusions and inspect tracked files; ignores do not protect files already in Git. Use the `*_ORIGINATOR` names above. An AE identifier or `X-M2M-Origin` is a claim, not evidence of authentication.
+
 預設 Controller（1880）與 Device（8001）綁定 `bind_host=127.0.0.1`；`controller_url` 與 `device_url` 是可從同一環境存取的 origin（不得含 URL 憑證、查詢或 fragment）。僅在專案專用的隔離環境可改用其他受控介面；確認回呼從 CSE 可達。未驗證身分綁定或 TLS 時只限專用 loopback／隔離環境，不得將 CSE、回呼、Node-RED editor、測試或內部介面暴露給共用網段。Dashboard 唯讀 HTTP 只在此邊界內不驗 token；不開放跨來源存取。TLS 或私有網路本身都不是角色身分驗證的證據。
+
+Require verified TLS for externally exposed interfaces where supported; this does not authorize exposure of internal/test or editor interfaces. If TLS or identity binding is unavailable, keep the existing isolation boundary. Inventory each plaintext segment (endpoints, direction and data carried, including proxied hops), disclose interception, tampering and credential exposure risks as applicable, and document the isolation or other mitigation and residual risk.
 
 ## Roles and ACP
 
-管理員建立 AE、CNT、ACP 與 SUB；`pvs` 僅授權管理角色管理 policy。依 [資源表](CONTRACT.md#2-resource-contract) 配置 `pv` 的 `acor`／`acop`，以平台已驗證的 ACP 參照設定 `acpi`，並核對子資源的實際權限。給需歷史查詢的讀者最少 RETRIEVE／Discovery；寫入者只有指定容器的 CIN CREATE，不能修改或刪除業務資源；不給 Viewer 管理或控制權。訂閱及通知所需操作由 A 在 preflight 證實，不為求通過而授予通配角色。分別測試允許及拒絕，不能將提供 `X-M2M-Origin` 或單獨的 ACP 拒絕視為已證明身分綁定。
+The administrator provisions the AE, CNT, ACP and SUB resources. Every one of the six application containers in the [resource tree](CONTRACT.md#2-resource-contract) must reference its ACP explicitly via `acpi`. Provide complete policies with both `pv` (resource permissions) and `pvs` (policy self-privileges); preserve administrator access in `pvs` for policy management and deny it to runtime identities. Verify effective access at container and child resources, including authorized and denied operations.
+
+| Profile | Scope |
+|---|---|
+| Subscriber: `acop=50` (RETRIEVE `2` + NOTIFY `16` + DISCOVERY `32`) | Controller for `telemetry` and `acknowledgements`; Device for `commands`, scoped to subscribed resources and with effective NOTIFY use checked on the selected build. The experimental Polling mode does not require delivery on `telemetry`; use the same ACP setup for the paired comparison. |
+| Viewer: `acop=34` (RETRIEVE `2` + DISCOVERY `32`) | Dedicated CSE Viewer for `telemetry`, `state` and `alarms` only. The Dashboard uses the Controller API, not the Viewer identity. |
+| Application writers and other readers | Grant CIN CREATE only to each designated writer on its own write targets; never grant application writers DELETE or unauthorized UPDATE. A writer that also needs read/discovery gets the relevant permissions only for the resources it needs. Use the resource table for remaining readers; do not apply the subscriber/viewer profile globally. |
+
+Neither mask grants SUB administration or authorizes inbound HTTP callbacks. Admin owns SUB creation/management; document the CSE sender, callback route and any separately verified delivery permission. If a required profile conflicts with the build's actual enforcement or grants more than the scoped role needs, A records the exact operation/resource, observed behavior, and proposed least-privilege resolution for review. Do not widen access silently or treat an ACP allow/deny result as proof of authenticated identity.
+
+## Notification and retention limits
+
+A configures `enc` to filter for the intended CIN events and `exc` to bound notifications. Set `mni`, `mbs` and `mia` on each application container to bound record count, bytes and age. Verify configuration and read-back plus observed enforcement, including that control/evaluation evidence is retained long enough and the notification limit is not exhausted during trials. For unsupported features record the tested build, sanitized request/read-back or behavior, impact and mitigation. Keep such items marked unsupported or unverified, even with a mitigation.
+
+## Audit evidence
+
+B instruments application operations; A captures platform evidence and owns the W13 verification. Use the existing audit CIN and correlated sanitized app/CSE logs with the same operation or request identifier where needed for target and identity provenance. Together the records must show actor, whether identity is authenticated, claimed or unavailable, UTC timestamp, operation, target/resource, applicable Run/Event/Command IDs, and outcome (including rejected and unsuccessful operations). Do not infer authentication from a claim or write credentials, tokens or raw secret-bearing headers to audit records. See S07 in the [acceptance plan](ACCEPTANCE.md).
 
 ## Callback trust
 

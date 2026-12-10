@@ -2,9 +2,9 @@
 
 | Owner | Branch | Definition of done |
 |---|---|---|
-| A | `feature/platform` | CSE 可重現啟動；資源與通知可用；正向/反向 ACP 測試及 W13 限制有證據 |
-| B | `feature/control` | 不經 UI 直接改狀態，完整 Telemetry → Decision → Command → ACK/State；正確處理失敗、逾時、去重及測試介面 |
-| C | `feature/dashboard` | 依 API 顯示真實狀態；自動化驗收、20 次實驗及 Demo 可重現 |
+| A | `feature/platform` | Reproducible OM2M setup, verified build and supported features, relevant oneM2M versions/clauses and bindings, complete `pv`/`pvs`, validated role mapping and W13 evidence including resource limits and documented gaps. |
+| B | `feature/control` | Closed-loop Device/Controller with shared processing for both acquisition modes, isolated experimental Polling without duplicate processing, comparative timing/HTTP instrumentation and application audit evidence. |
+| C | `feature/dashboard` | Real API-backed UI, comparative runner and paired protocol, reproducible statistics and plots (including variability and anomalies), prerecorded fallback and final delivery checklist coordination. |
 
 [開發文件及契約](README.md)、[設定範例](../../config/settings.example.json)及[根目錄 README](../../README.md)由三人共同維護。
 
@@ -24,17 +24,17 @@ A 不需寫 Controller；B 不需重作 ACP；C 不需直接使用 CSE 管理員
 | C | `dashboard/` | Read-only web UI served by B's Node-RED. Use a local CLI for test injection by default; no embedded token. |
 | C | `tests/integration/`, `results/` | End-to-end runner and benchmark. Only measured, sanitized test evidence and analysis belong in `results/`. |
 
-待撰寫文件：A 負責部署及安全文件，B 負責開發文件中的控制邏輯說明，C 負責 Demo 指引。
+A writes platform setup, supported feature and security documentation; B writes simulator, control and instrumentation documentation; C writes evaluation and demo instructions. Each contributor owns their component tests, documentation and written-report contributions. The team shares final integration, README review, and the live demo. A provides sanitized CSE request/security evidence and B provides app evidence; C aggregates the comparison and coordinates delivery without replacing component ownership.
 
 ## Branch workflow
-- 建立 Repo 後先由三人確認 baseline，維護者依明確授權建立初始 commit/push，邀請其他兩位為 collaborator，另邀 TA（依課程規定）。
+- Review and approve the existing baseline together; confirm contributor access and arrange TA repository access for final delivery.
 - 各自從 main 建立 feature branch；小步 commit；主功能完成後提出 PR，至少一位非作者 review。凍結後，任何共用契約的實質變更須三位組員全部核准；一般實作變更依模組分工與原 PR 規則。合併前更新 main、解決衝突並執行相關測試。
 - main 保持可重現。可用 branch protection / ruleset 時，設定 PR review 與必要檢查；不可用時以團隊規則執行。避免直接 push main、force push 或共用帳號。
 - PR 包含：目的、受影響檔案與介面、測試命令及結果、剩餘限制、是否需要其他 PR。勿把 fixture/mock 當作實測。
-- 依 W9 需求保留個人貢獻及 Git 紀錄；每人以自己的帳號提交，是否 squash 由團隊確認並注意保留可辨識的貢獻。
+- 依課程需求保留個人貢獻及 Git 紀錄；每人以自己的帳號提交，是否 squash 由團隊確認並注意保留可辨識的貢獻。
 
-## Milestones (relative days; not course deadlines)
-D1: contract review + repo + environment preflight。D2: A/B smoke test；C mock UI。D3–4: resources/ACP、control、API、UI；D4 end-to-end integration。D5–6: security/error/functional/latency tests。D7: reproducible demo and reports。
+## Milestones
+Use the [acceptance gates](ACCEPTANCE.md#merge-gates): platform validation alongside mock development, then live integration, functional and security evidence, comparative evaluation, and final delivery.
 
 ## Freeze and integration
-三人審核 v0.3 候選契約後才凍結。A/B 負責 [平台驗證門檻](platform-preflight.md)；CSE 執行期條件不阻礙以同一介面使用 mock 開發。實際繳交日期及 TA 邀請規定由團隊確認。
+三人審核 v0.3 候選契約後才凍結。A/B 負責 [平台驗證門檻](platform-preflight.md)；CSE 執行期條件不阻礙以同一介面使用 mock 開發。See the [final delivery checklist](ACCEPTANCE.md#final-delivery-and-demo) for submission evidence and open course questions.

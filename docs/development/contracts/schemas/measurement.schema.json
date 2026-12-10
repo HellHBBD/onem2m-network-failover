@@ -43,6 +43,8 @@
         "FAULT_INJECTED",
         "TELEMETRY_SENT",
         "TELEMETRY_RECEIVED",
+        "TELEMETRY_ACQUIRED",
+        "FAULT_DETECTED",
         "COMMAND_SENT",
         "COMMAND_EXECUTED",
         "CONTROL_CONFIRMED",
@@ -115,7 +117,9 @@
           "stage": {
             "enum": [
               "TELEMETRY_SENT",
-              "TELEMETRY_RECEIVED"
+              "TELEMETRY_RECEIVED",
+              "TELEMETRY_ACQUIRED",
+              "FAULT_DETECTED"
             ]
           }
         }
@@ -201,6 +205,8 @@
               "FAULT_INJECTED",
               "TELEMETRY_SENT",
               "TELEMETRY_RECEIVED",
+              "TELEMETRY_ACQUIRED",
+              "FAULT_DETECTED",
               "COMMAND_SENT",
               "CONTROL_CONFIRMED"
             ]

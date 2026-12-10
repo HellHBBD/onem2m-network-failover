@@ -15,4 +15,4 @@
 
 目前已整理出待團隊審核的契約，尚未實作應用服務。[離線驗證](docs/development/README.md#離線驗證)檢查契約及合成範例；[平台預檢](docs/development/platform-preflight.md)記錄 OM2M 整合門檻。功能、安全與效能驗收待系統整合後進行。
 
-開發規格、分工與驗收方式請見[開發文件索引](docs/development/README.md)。
+開發規格、分工與驗收方式請見[開發文件索引](docs/development/README.md)。[正式交付清單](docs/development/ACCEPTANCE.md#final-delivery-and-demo)列出實作、實驗及展示證據。

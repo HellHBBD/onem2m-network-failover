@@ -54,6 +54,14 @@ ACP resources (six policies, one per CNT)
 4. Device 只處理已透過 CSE 核對的命令，驗證 run、格式、初始 A 與 B 健康，在修改本機狀態前再次檢查 generation。跨 run、無效或衝突命令拒絕並記錄；已合法接收但未能執行的命令依 §9 發布結果。
 5. 切換後 B 品質不佳只發警報；不發 B→A 命令、不自動 failback。路徑健康由最新量測判斷，不以歷史控制結果代表目前健康。控制結果只依 §9 更新。
 
+### Experimental telemetry acquisition
+
+**Notification** is the normal and default mode: a telemetry notification triggers authoritative CIN retrieval under the [callback trust contract](security-config.md#callback-trust). **Polling** is the W18 baseline: with `TEST_MODE=true`, configure `TELEMETRY_ACQUISITION_MODE=polling` at Controller startup. Retrieve retained telemetry from the same configured CSE as Controller once per second after readiness. Use a single in-flight query; record skipped ticks rather than starting overlapping queries. Use the verified bounded `list_cins` behavior, never repeated `/la` reads as a substitute. Polling depends on [PLAT-01 retained-history validation](platform-preflight.md#整合與驗收門檻).
+
+Both acquisition adapters feed one serialized validation, deduplication, anomaly detection, and control pipeline. Polling filters out other runs and processes previously unprocessed candidates in ascending payload sequence (use stable resource ID order for ties and apply the existing conflict rule). Preserve invalid current-run observations for §4 handling rather than filtering them away as if they never existed. Check freshness at actual evaluation time for each sample in a batch. Repeated CINs, gaps, expired or malformed records, truncated/failed queries, and missing observations must follow §4, including freshness expiry during silence; never infer continuity or invent samples. A failed or incomplete query is not a complete batch.
+
+For Polling only, omit the telemetry SUB from the experimental deployment and ignore any residual telemetry notifications without retrieving or admitting their records. Keep command and ACK subscriptions, readiness checks, generation barriers, reset, and reconciliation unchanged. The §8 subscription check applies to all three subscriptions in Notification mode and to the two active subscriptions plus verified telemetry SUB absence in Polling mode. Test all three notification paths before the comparison. Set the mode before operator start; do not toggle it within a run. Poll timers and in-flight results must obey the same pause and generation checks as callbacks. Use the same OM2M build, setup, and limits in both conditions; only telemetry acquisition and its associated subscription differ.
+
 ## 5. Dashboard API (B provides; C consumes)
 以 [OpenAPI](contracts/openapi.yaml) 為對外 HTTP 契約。B 負責 Node-RED 同源 hosting（`/` 提供 C 的 `dashboard/index.html`），C 負責 UI。UI 顯示最新觀測狀態與控制結果，依 §4 標示量測缺失或過期，不自行推斷命令成功。事件投影使用 Controller 已接納的警報與稽核資料：alarm 使用 `alarm_id` 投影 `ALARM`，`message` 為 reason、`command_id` 為 null；audit 使用 `event_id`，`message` 為 `action + ": " + result`，保留 `command_id`。命令發送為 `COMMAND`，§9 任何結果轉移為 `ACK`，其他 audit 為 `SYSTEM`；若記錄狀態或安全稽核可使用 `STATE` 或 `SECURITY`。Controller 產生不重複 ID，重送不得另建事件；API 不直接投影重複的原始 ACK。
 
@@ -81,8 +89,8 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 
 ## 7. Timing and measurements (B instruments; C evaluates)
 各時間以同一主機的可比較時鐘記錄（UTC epoch ms 或 RFC3339 UTC）；同一程序內 timeout 用 monotonic clock。跨程序時鐘不一致或時鐘跳變造成負值時標記無效。記錄 run_id、event_id、command_id、時間及結果。
-- t_fault: test scenario 實際生效；t0: 觸發切換的最後一筆異常 Telemetry 開始 POST；t1: Controller 第一次收到後續成功核對的該通知時（保留接收時刻）；t2: Controller 開始 POST command；t3: Device 執行成功或確定未切換；t4: Controller 確認 ACK + state。
-- Notification=t1-t0；Configuration=t3-t2；Control=t4-t2；E2E=t4-t0；Total=t4-t_fault。t0/t1 必須關聯 trigger_event_id；t2/t3/t4 關聯 command_id。不可用模擬的 latency_ms 代替上述實測。
+- t_fault: test scenario 實際生效；t0: 該筆 Telemetry 第一次開始 POST；t1: Controller 第一次收到後續成功核對的該通知時（保留接收時刻）；t2: Controller 開始 POST command；t3: Device 執行成功或確定未切換；t4: Controller 確認 ACK + state。
+- Notification=t1-t0；Configuration=t3-t2；Control=t4-t2；E2E=t4-t0；Total=t4-t_fault。t0/t1 依 run_id 與 event_id 關聯；命令 E2E 使用 trigger_event_id；t2/t3/t4 關聯 command_id。不可用模擬的 latency_ms 代替上述實測。
 - B 在 repository 根目錄下的 `runtime/measurements/device.jsonl` 與 `runtime/measurements/controller.jsonl` 分別輸出 UTF-8 JSON Lines（每行一筆 `measurement.schema.json`）；各程序單獨寫檔，追加並及時 flush，reset 不截斷。C 讀兩檔合併，以 run_id、event_id、command_id 關聯；正式結果另輸出到 results/，不提交 runtime/。
 
 | stage | 時間點 | 來源 |
@@ -90,6 +98,8 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 | FAULT_INJECTED | t_fault | device |
 | TELEMETRY_SENT | t0（每筆；首次送出） | device |
 | TELEMETRY_RECEIVED | t1（首個有效通知） | controller |
+| TELEMETRY_ACQUIRED | t_acq: first serialized admission of a new, authoritative, valid, fresh A observation into the shared §4 logic, in either mode | controller |
+| FAULT_DETECTED | Timestamp of a transition to three consecutive valid abnormal A observations, before B eligibility is considered | controller |
 | COMMAND_SENT | t2（首次送出） | controller |
 | COMMAND_EXECUTED | t3（成功或失敗） | device |
 | CONTROL_CONFIRMED | t4（ACK + State 證據完整） | controller |
@@ -97,6 +107,10 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 | CONTROL_FAILED | 確認失敗 | controller |
 
 `timestamp_ms` 為 UTC Unix epoch 整數毫秒；`event_id` 是觸發 Telemetry 的 ID（FAULT_INJECTED 可 null），`command_id` 在命令相關階段必填，前置階段為 null。控制命令相關的 event_id 必須等於 trigger_event_id。COMMAND_EXECUTED 只記 OK 或 FAILED；CONTROL_TIMEOUT 只表示未準時取得完整證據。重複通知不覆蓋首次 t0/t1/t2，重複命令不產生第二筆 COMMAND_EXECUTED。CONTROL_TIMEOUT 後的 CONTROL_CONFIRMED 為晚到；判定準時依 §9 的 monotonic deadline，時鐘跳變不得將晚到結果轉為準時。試驗歸類及統計依 [驗收計畫](ACCEPTANCE.md)。
+
+For the comparison, acquisition latency is `t_acq − t0` for the same run/event: first Device telemetry POST attempt to first admission, including retrieval and queuing in both modes. `t1 − t0` is an optional Notification-only diagnostic and is not a comparison endpoint. Detection latency is `t_detect − t_fault`, where `t_fault` is actual Device fault onset, not scenario request time, and `t_detect` is the first matching post-onset `FAULT_DETECTED` in that run. B records each transition independently of fault-injection metadata and even if no command follows. B also identifies the first fault-affected telemetry Event ID in Device evidence keyed by Run ID, even if its POST fails. Confirmation latency is `t4 − t2` from first command POST attempt to the Controller's first complete consistent SUCCESS ACK and State decision; fault-to-confirmation is `t4 − t_fault`. Retain late and revoked confirmations as evidence and distinguish them in reporting. Assess timeliness by §9, not wall-clock subtraction. Both new measurement stages use `outcome=OK`, the observed Event ID, and `command_id=null`; neither invents a timestamp when evidence is missing.
+
+Keep condition and experiment metadata keyed by Run ID outside CINs. For HTTP accounting, use sanitized attempt evidence from actual transport logs/counters (A covers CSE, B covers app, C covers runner and aggregation). Record attempt start time, request class/direction, and a request/attempt identifier or equivalent auditable counter; use Run ID where attributable. Log responses separately as outcomes, not new requests. The counting window and treatment of missing coverage are defined in [Acceptance](ACCEPTANCE.md#http-request-accounting).
 
 ## 8. Lifecycle and readiness (A orchestrates; B implements)
 

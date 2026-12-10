@@ -12,11 +12,16 @@
 | Payload 結構 | [JSON Schema Draft 2020-12](contracts/schemas/)；[fixtures](contracts/fixtures/) 為同名合成範例，不是實驗結果 |
 | 角色、目錄及協作流程 | [OWNERSHIP.md](OWNERSHIP.md) |
 | 驗收條件、證據及合併門檻 | [ACCEPTANCE.md](ACCEPTANCE.md) |
+| W18 comparative experiment and final submission | [Paired trials and reporting](ACCEPTANCE.md#mandatory-comparative-experiment); [delivery and demo checklist](ACCEPTANCE.md#final-delivery-and-demo) |
 | 本機設定範例 | [settings.example.json](../../config/settings.example.json)；實際環境由 A 驗證 |
 | 部署邊界、秘密與角色 | [安全與本機設定](security-config.md) |
 | Lab 版本、已觀測行為與整合門檻 | [OM2M preflight](platform-preflight.md) |
 
 `status.active_path` 來自設備狀態；`latest_telemetry.active_path` 可能是在切換前取樣，不可用來判定命令成功。量測 JSONL 的資料格式見 [measurement schema](contracts/schemas/measurement.schema.json)。共用契約變更應同步更新規格、schemas、fixtures 與使用端測試。
+
+## Course context
+
+The local Lab 4 OM2M guide corroborates the Viewer `acop=34` RETRIEVE/DISCOVERY mask and discusses the W13 AE-registration risk. The original W9/W13/W18 and Moodle instructions were not available in the local materials checked; the remaining course requirements are recorded as user-provided context. The submission checklist retains the unresolved presentation-duration and written-report questions. Historical proposal tasks are outside the active plan.
 
 ## 離線驗證
 

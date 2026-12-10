@@ -98,6 +98,8 @@ def main():
         ("status", {"control_status": "UNKNOWN", "pending_command_id": data["command"]["command_id"]}),
         ("measurement", {"source": "device", "stage": "COMMAND_EXECUTED", "outcome": "FAILED"}),
         ("measurement", {"stage": "CONTROL_TIMEOUT", "outcome": "TIMEOUT"}),
+        ("measurement", {"stage": "TELEMETRY_ACQUIRED", "command_id": None}),
+        ("measurement", {"stage": "FAULT_DETECTED", "command_id": None}),
         ("telemetry-response", {"items": []}),
         ("events-response", {"items": []}),
     ]
@@ -143,6 +145,10 @@ def main():
         ("measurement", "incorrect stage source", lambda v: v.update(source="device")),
         ("measurement", "incorrect timeout outcome", lambda v: v.update(stage="CONTROL_TIMEOUT")),
         ("measurement", "execution marked as timeout", lambda v: v.update(source="device", stage="COMMAND_EXECUTED", outcome="TIMEOUT")),
+        ("measurement", "acquisition without event correlation", lambda v: v.update(stage="TELEMETRY_ACQUIRED", event_id=None, command_id=None)),
+        ("measurement", "acquisition recorded by device", lambda v: v.update(stage="TELEMETRY_ACQUIRED", source="device", command_id=None)),
+        ("measurement", "detection with command ID", lambda v: v.update(stage="FAULT_DETECTED")),
+        ("measurement", "detection marked as failed", lambda v: v.update(stage="FAULT_DETECTED", command_id=None, outcome="FAILED")),
     ]
     for case in cases:
         reject(*case)
