@@ -1,0 +1,9 @@
+{
+  "run_id": "example-run-001",
+  "command_id": "example-command-001",
+  "action": "SWITCH_PATH",
+  "from_path": "A",
+  "target_path": "B",
+  "trigger_event_id": "example-event-003",
+  "issued_at": "2026-01-01T00:00:03.100Z"
+}

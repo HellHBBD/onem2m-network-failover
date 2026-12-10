@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "command",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "SWITCH_PATH"
+      ]
+    },
+    "from_path": {
+      "type": "string",
+      "enum": [
+        "A"
+      ]
+    },
+    "target_path": {
+      "type": "string",
+      "enum": [
+        "B"
+      ]
+    },
+    "trigger_event_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  },
+  "required": [
+    "run_id",
+    "command_id",
+    "action",
+    "from_path",
+    "target_path",
+    "trigger_event_id",
+    "issued_at"
+  ],
+  "additionalProperties": false
+}

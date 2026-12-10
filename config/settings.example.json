@@ -1,0 +1,21 @@
+{
+  "cse_base_url": "http://127.0.0.1:8080/EXAMPLE_CSE_BASE_REPLACE",
+  "controller_url": "http://127.0.0.1:1880",
+  "device_url": "http://127.0.0.1:8001",
+  "device_ae_name": "Network_Device",
+  "controller_ae_name": "Network_Controller",
+  "telemetry_interval_ms": 1000,
+  "latency_threshold_ms": 100,
+  "packet_loss_threshold_pct": 10,
+  "consecutive_abnormal_samples": 3,
+  "freshness_ms": 3000,
+  "ack_timeout_ms": 5000,
+  "mni": {
+    "telemetry": 600,
+    "commands": 200,
+    "acknowledgements": 200,
+    "state": 100,
+    "alarms": 200,
+    "audit": 1000
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "run_id": "example-run-001",
+  "event_id": "example-audit-001",
+  "actor": "controller",
+  "action": "CONFIRM",
+  "result": "SUCCESS",
+  "timestamp": "2026-01-01T00:00:03.300Z",
+  "command_id": "example-command-001"
+}

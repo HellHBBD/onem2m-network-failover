@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scenario-response",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "scenario": {
+      "type": "string",
+      "enum": [
+        "NORMAL",
+        "TRANSIENT",
+        "PERSISTENT",
+        "BOTH_BAD",
+        "STALE_BACKUP",
+        "LINK_DOWN",
+        "RECOVERY",
+        "ACK_DROP",
+        "EXECUTION_FAIL",
+        "ACK_NOTIFY_DROP"
+      ]
+    },
+    "applied_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  },
+  "required": [
+    "run_id",
+    "scenario",
+    "applied_at"
+  ],
+  "additionalProperties": false
+}

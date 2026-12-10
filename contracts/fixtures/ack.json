@@ -1,0 +1,8 @@
+{
+  "run_id": "example-run-001",
+  "command_id": "example-command-001",
+  "status": "SUCCESS",
+  "active_path": "B",
+  "message": "Example only: path B activated",
+  "timestamp": "2026-01-01T00:00:03.200Z"
+}

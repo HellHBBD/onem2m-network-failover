@@ -1,0 +1,9 @@
+{
+  "run_id": "example-run-001",
+  "event_id": "example-event-003",
+  "command_id": "example-command-001",
+  "source": "controller",
+  "stage": "COMMAND_SENT",
+  "timestamp_ms": 1767225603100,
+  "outcome": "OK"
+}

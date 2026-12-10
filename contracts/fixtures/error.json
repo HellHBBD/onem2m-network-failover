@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "NOT_READY",
+    "message": "Example: service unavailable"
+  }
+}

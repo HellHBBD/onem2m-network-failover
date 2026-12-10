@@ -1,0 +1,157 @@
+"""Offline structural and selected semantic contract checks; no service implementation."""
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+from urllib.parse import urljoin
+
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMAS = ROOT / "contracts" / "schemas"
+FIXTURES = ROOT / "contracts" / "fixtures"
+BASE = "https://contracts.invalid/onem2m/"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def dt(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def telemetry_semantics(value):
+    require(all(dt(path["measured_at"]) <= dt(value["timestamp"])
+                for path in value["paths"].values()), "future path measurement")
+
+
+def semantics(name, value):
+    if name == "telemetry":
+        telemetry_semantics(value)
+    elif name == "status":
+        if value["latest_telemetry"] is not None:
+            t = value["latest_telemetry"]
+            require(t["run_id"] == value["run_id"], "status telemetry run mismatch")
+            telemetry_semantics(t)
+            require(dt(t["timestamp"]) <= dt(value["updated_at"]), "future telemetry in status")
+        if value["state_timestamp"] is not None:
+            require(dt(value["state_timestamp"]) <= dt(value["updated_at"]), "future state in status")
+    elif name in ("telemetry-response", "events-response"):
+        items = value["items"]
+        require(all(x["run_id"] == value["run_id"] for x in items), "history run mismatch")
+        require(len({x["event_id"] for x in items}) == len(items), "duplicate event ID")
+        if name == "telemetry-response":
+            for x in items:
+                telemetry_semantics(x)
+            require(all(a["sequence"] < b["sequence"] for a, b in zip(items, items[1:])),
+                    "duplicate or unordered sequence")
+        else:
+            require(all(dt(a["timestamp"]) <= dt(b["timestamp"]) for a, b in zip(items, items[1:])),
+                    "unordered events")
+
+
+def trace(data):
+    t, c, a, s, status, m = (data[k] for k in ("telemetry", "command", "ack", "state", "status", "measurement"))
+    require(len({v["run_id"] for v in (t, c, a, s, status, m)}) == 1, "trace run mismatch")
+    require(c["trigger_event_id"] == t["event_id"] == m["event_id"], "trace trigger mismatch")
+    require(c["command_id"] == a["command_id"] == s["last_command_id"] == status["last_command_id"] == m["command_id"], "trace command mismatch")
+    require(a["status"] == "SUCCESS" and c["target_path"] == a["active_path"] == s["active_path"] == status["active_path"], "trace path mismatch")
+    require(status["latest_telemetry"] == t and status["control_status"] == "SUCCESS", "trace status mismatch")
+    require(status["state_timestamp"] == s["timestamp"], "trace state timestamp mismatch")
+    require(dt(t["timestamp"]) <= dt(c["issued_at"]) <= dt(s["timestamp"]) <= dt(a["timestamp"]) <= dt(status["updated_at"]), "trace time mismatch")
+    require(m["stage"] == "COMMAND_SENT" and m["timestamp_ms"] == int(dt(c["issued_at"]).timestamp()*1000), "example measurement mismatch")
+
+
+def main():
+    require("date-time" in FormatChecker().checkers, "date-time validator dependency missing")
+    schemas = {path.name: load(path) for path in sorted(SCHEMAS.glob("*.schema.json"))}
+    registry = Registry().with_resources((urljoin(BASE, name), Resource.from_contents(schema)) for name, schema in schemas.items())
+    validators = {}
+    data = {}
+    for filename, schema in schemas.items():
+        name = filename.removesuffix(".schema.json")
+        Draft202012Validator.check_schema(schema)
+        # Assign a local synthetic base URI only for offline reference resolution.
+        validators[name] = Draft202012Validator({**schema, "$id": urljoin(BASE, filename)}, registry=registry, format_checker=FormatChecker())
+        value = load(FIXTURES / f"{name}.json")
+        validators[name].validate(value)
+        semantics(name, value)
+        data[name] = value
+        print(f"PASS: {name}")
+    require(set(data) == {p.stem for p in FIXTURES.glob("*.json")}, "schema/fixture set mismatch")
+    trace(data)
+    print("PASS: example trace consistency")
+
+    def reject(name, label, mutate):
+        v = deepcopy(data[name])
+        mutate(v)
+        try:
+            validators[name].validate(v)
+            semantics(name, v)
+        except (ValidationError, ValueError):
+            print(f"PASS negative: {label}")
+        else:
+            raise ValueError(f"Unexpected acceptance: {label}")
+
+    cases = [
+        ("ack", "SUCCESS with path A", lambda v: v.update(active_path="A")),
+        ("status", "SUCCESS missing applied command", lambda v: v.update(last_command_id=None)),
+        ("status", "SUCCESS missing path", lambda v: v.update(active_path=None, state_timestamp=None)),
+        ("status", "PENDING missing command", lambda v: v.update(control_status="PENDING")),
+        ("status", "terminal state with pending command", lambda v: v.update(pending_command_id="unexpected")),
+        ("status", "wrong telemetry run", lambda v: v["latest_telemetry"].update(run_id="other")),
+        ("telemetry", "measurement after sample", lambda v: v["paths"]["B"].update(measured_at="2026-01-01T00:00:04Z")),
+        ("telemetry", "invalid UTC timestamp", lambda v: v.update(timestamp="2026-13-99T00:00:00Z")),
+        ("telemetry", "invalid packet loss", lambda v: v["paths"]["B"].update(packet_loss_pct=101)),
+        ("telemetry-response", "history wrong run", lambda v: v["items"][0].update(run_id="other")),
+        ("telemetry-response", "history duplicate", lambda v: v["items"].append(deepcopy(v["items"][0]))),
+        ("telemetry-response", "history duplicate sequence different ID", lambda v: v["items"].append({**v["items"][0], "event_id":"other"})),
+        ("events-response", "event wrong run", lambda v: v["items"][0].update(run_id="other")),
+        ("command", "unsupported reverse switch", lambda v: v.update(from_path="B", target_path="A")),
+        ("measurement", "missing command correlation", lambda v: v.update(command_id=None)),
+        ("measurement", "incorrect stage source", lambda v: v.update(source="device")),
+        ("measurement", "incorrect timeout outcome", lambda v: v.update(stage="CONTROL_TIMEOUT")),
+    ]
+    for case in cases:
+        reject(*case)
+    mismatched = deepcopy(data)
+    mismatched["ack"]["command_id"] = "different"
+    try:
+        trace(mismatched)
+    except ValueError:
+        print("PASS negative: mismatched ACK trace")
+    else:
+        raise ValueError("Unexpected acceptance of mismatched trace")
+
+    # File uses JSON-compatible YAML; validate local refs without network.
+    api = load(ROOT / "contracts" / "openapi.yaml")
+    expected = {"/api/status": "get", "/api/telemetry": "get", "/api/events": "get", "/api/test/reset": "post", "/api/test/scenario": "post"}
+    require(api["openapi"] == "3.1.0" and set(api["paths"]) == set(expected), "API path mismatch")
+    def check_refs(obj):
+        if isinstance(obj, dict):
+            if "$ref" in obj:
+                ref = obj["$ref"]
+                require(ref.startswith("./schemas/") and ref[len("./schemas/"):] in schemas, f"unresolved API ref {ref}")
+            for val in obj.values():
+                check_refs(val)
+        elif isinstance(obj, list):
+            for val in obj:
+                check_refs(val)
+    check_refs(api)
+    for path, method in expected.items():
+        operation = api["paths"][path][method]
+        require(set(operation["responses"]) == {"200", "400", "401", "403", "409", "503"}, "response mismatch")
+        require(operation["security"] == ([{"TestToken": []}] if method == "post" else []), "test token mismatch")
+    print("PASS: OpenAPI local references, paths, response codes and token declarations")
+    print(f"{len(data)} schema/fixture pairs, {len(cases)+1} negative cases passed; no runtime tests executed.")
+
+
+if __name__ == "__main__":
+    main()

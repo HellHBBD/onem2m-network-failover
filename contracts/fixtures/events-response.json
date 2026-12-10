@@ -1,0 +1,13 @@
+{
+  "run_id": "example-run-001",
+  "items": [
+    {
+      "run_id": "example-run-001",
+      "event_id": "example-event-ack",
+      "timestamp": "2026-01-01T00:00:03.300Z",
+      "type": "ACK",
+      "message": "Example only: command confirmed",
+      "command_id": "example-command-001"
+    }
+  ]
+}

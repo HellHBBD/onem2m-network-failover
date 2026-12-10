@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "status",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "active_path": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "control_status": {
+      "type": "string",
+      "enum": [
+        "IDLE",
+        "PENDING",
+        "SUCCESS",
+        "FAILED",
+        "UNKNOWN",
+        "BLOCKED"
+      ]
+    },
+    "last_command_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latest_telemetry": {
+      "anyOf": [
+        {
+          "$ref": "telemetry.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "state_timestamp": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pending_command_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "active_path",
+    "control_status",
+    "last_command_id",
+    "latest_telemetry",
+    "updated_at",
+    "state_timestamp",
+    "pending_command_id"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "control_status": {
+            "const": "SUCCESS"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "active_path": {
+            "const": "B"
+          },
+          "last_command_id": {
+            "type": "string"
+          },
+          "state_timestamp": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "control_status": {
+            "enum": [
+              "PENDING",
+              "UNKNOWN"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pending_command_id": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "pending_command_id": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "active_path": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state_timestamp": {
+            "type": "null"
+          },
+          "last_command_id": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "state_timestamp": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

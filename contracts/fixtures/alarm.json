@@ -1,0 +1,7 @@
+{
+  "run_id": "example-run-001",
+  "alarm_id": "example-alarm-001",
+  "severity": "WARNING",
+  "reason": "PERSISTENT_DEGRADATION",
+  "timestamp": "2026-01-01T00:00:03.100Z"
+}
