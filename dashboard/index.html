@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- dashboard-mode -->
+  <title>Failover Monitor · oneM2M</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script type="module" src="/dashboard.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to dashboard</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand">
+        <svg aria-hidden="true" width="34" height="34" viewBox="0 0 34 34" fill="none">
+          <rect width="34" height="34" rx="8" fill="#23415f"/>
+          <path d="M8 17h5l3-7 4 14 3-7h3" stroke="#8de9d3" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>
+        <span>oneM2M <span class="brand-detail">/ Network operations</span></span>
+      </div>
+      <span class="read-only">Read-only</span>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <noscript><p class="notice">JavaScript is required to read the Dashboard API.</p></noscript>
+    <p class="notice mock" id="mock" hidden><strong>Mock data</strong> · This server is providing simulated API responses.</p>
+    <div class="hero">
+      <div>
+        <p class="eyebrow">Operations dashboard</p>
+        <h1>Failover monitor</h1>
+        <p class="muted">Monitor the simulated A → B failover and its Controller-reported outcome.</p>
+      </div>
+      <button type="button" id="refresh" disabled>Pause refresh</button>
+    </div>
+    <div class="feed-bar">
+      <p role="status"><strong class="badge" id="feed-state">Connecting</strong> <span id="feed-note">Waiting for the Dashboard API.</span></p>
+      <span class="muted" id="last-refresh">Last successful refresh: —</span>
+    </div>
+
+    <section class="section" aria-labelledby="overview-heading">
+      <h2 id="overview-heading">Overview</h2>
+      <div class="overview">
+        <article class="panel summary">
+          <h3>Current run</h3>
+          <p class="run mono" id="run-id">—</p>
+          <p class="muted">Snapshot updated: <span id="updated-at">—</span></p>
+        </article>
+        <article class="panel summary">
+          <h3>Observed active path</h3>
+          <p class="value" id="active-path">—</p>
+          <p class="muted">Device State: <span id="state-time">—</span></p>
+          <p class="muted">Last applied command: <span class="mono" id="last-command">—</span></p>
+        </article>
+        <article class="panel summary">
+          <h3>Controller result</h3>
+          <p><strong class="badge result" id="control-status">Unavailable</strong></p>
+          <p class="muted" id="control-note">Waiting for the Controller snapshot.</p>
+          <p class="muted">Unresolved command: <span class="mono" id="pending-command">—</span></p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section panel section-panel" aria-labelledby="topology-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="topology-heading">Link topology</h2>
+          <p class="muted">Active route comes from Device State. Link health comes from fresh telemetry.</p>
+        </div>
+      </div>
+      <div class="topology">
+        <div class="endpoint"><span class="eyebrow">Source</span><strong>Device AE</strong></div>
+        <div class="lanes" id="paths"></div>
+        <div class="endpoint"><span class="eyebrow">Destination</span><strong>Simulated endpoint</strong></div>
+      </div>
+      <p class="muted footnote">Freshness: ≤ 3 seconds per link. Anomaly: DOWN, latency ≥ 100 ms, or loss ≥ 10%.</p>
+      <template id="path-template">
+        <article class="lane" data-active="false">
+          <header class="lane-head">
+            <h3 data-field="name"></h3>
+            <span class="route" data-field="route"></span>
+          </header>
+          <div class="lane-metrics">
+            <p><strong class="badge" data-field="health">Unavailable</strong></p>
+            <dl>
+              <div><dt>Link</dt><dd data-field="link">—</dd></div>
+              <div><dt>Latency</dt><dd data-field="latency">—</dd></div>
+              <div><dt>Loss</dt><dd data-field="loss">—</dd></div>
+            </dl>
+          </div>
+          <p class="muted measurement" data-field="measurement"></p>
+        </article>
+      </template>
+    </section>
+
+    <section class="section panel section-panel" aria-labelledby="telemetry-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="telemetry-heading">Telemetry history</h2>
+          <p class="muted" id="telemetry-note">Waiting for current-run history.</p>
+        </div>
+        <ul class="legend" aria-label="Chart legend">
+          <li><span class="swatch a" aria-hidden="true"></span> Path A</li>
+          <li><span class="swatch b" aria-hidden="true"></span> Path B</li>
+          <li><span class="swatch threshold" aria-hidden="true"></span> Threshold</li>
+        </ul>
+      </div>
+      <div class="charts">
+        <figure class="chart"><figcaption id="latency-caption">Latency (ms)</figcaption><div id="latency-chart"></div></figure>
+        <figure class="chart"><figcaption id="loss-caption">Packet loss (%)</figcaption><div id="loss-chart"></div></figure>
+      </div>
+      <p class="muted footnote">The horizontal axis is sample sequence. Gaps indicate missing or unusable observations.</p>
+      <details id="telemetry-data" hidden>
+        <summary>View telemetry values</summary>
+        <div class="scroller" role="region" aria-label="Telemetry values by sequence" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">Sequence</th><th scope="col">Produced (UTC)</th><th scope="col">A latency</th><th scope="col">B latency</th><th scope="col">A loss</th><th scope="col">B loss</th></tr></thead>
+            <tbody id="telemetry-rows"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <section class="section panel section-panel" aria-labelledby="events-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="events-heading">Event history</h2>
+          <p class="muted" id="events-note">Waiting for current-run events.</p>
+        </div>
+      </div>
+      <div class="scroller" id="events-table" role="region" aria-label="Controller event history" tabindex="0" hidden>
+        <table>
+          <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Type</th><th scope="col">Message / Event ID</th><th scope="col">Command ID</th></tr></thead>
+          <tbody id="event-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <footer>oneM2M failover simulation <span aria-hidden="true">·</span> All times in UTC</footer>
+  </main>
+</body>
+</html>

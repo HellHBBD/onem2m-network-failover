@@ -1,0 +1,67 @@
+# Dashboard, integration tests and comparative evaluation
+
+This guide uses the [v0.3 candidate](CONTRACT.md), the [public API](contracts/openapi.yaml), and the [acceptance plan](ACCEPTANCE.md). Run the commands from the repository root with Python 3.9+ and the existing development dependencies. On Arch Linux, `uv run --no-project --with-requirements requirements-dev.txt python …` can replace `python …` without changing system Python. Node is only needed for offline JavaScript tests.
+
+## Dashboard and development mock
+
+```bash
+python tests/integration/mock_api.py --development --port 8765
+```
+
+Open <http://127.0.0.1:8765/>. The server binds only to loopback and marks the page **Mock data**. Stop it with Ctrl+C. Use `--preset empty`, `stale`, `not-ready`, `dependency-unavailable`, or `post-switch` to start a particular read-only example. Mock timings and the scripted scenario list are available through `--help`.
+
+For the live Dashboard, B's Controller serves `dashboard/index.html` unchanged at `/`, and serves `dashboard.css`, `api.mjs` and `dashboard.mjs` at matching root asset URLs with CSS and JavaScript content types. The browser uses relative same-origin public reads and has no privileged credentials. Use **Pause refresh** or close all Dashboard tabs during measured trials. The mock banner is injected by the mock server only; a failed live request does not switch the UI to mock data.
+
+## Automated checks and scenario CLI
+
+```bash
+python tests/contract/validate_fixtures.py
+python -m unittest discover -s tests/integration -v
+node --test dashboard/dashboard.test.mjs
+```
+
+To exercise the CLI, set `TEST_MODE=true` and provide the same private, disposable `TEST_TOKEN` through the process environment in both the mock server and CLI terminals. Restart the mock with those values. Keep all actual secrets out of the command line and results. The CLI rejects redirects and non-loopback targets. Using `--kind mock` also requires the mock response marker.
+
+```bash
+mkdir -p runtime/c
+python tests/integration/acceptance.py --url http://127.0.0.1:8765 --kind mock \
+  --confirm-target http://127.0.0.1:8765 --cases all --output runtime/c/mock-checks.json
+```
+
+Use `--cases F01 F03 F16 F21` to select cases, or `--reset` and `--inject PERSISTENT` for a controlled scenario. `--timeout` bounds each HTTP request; `--observe` controls the per-scenario observation timeout. A supplied report path must be new. Reports differentiate `MOCK_PASS`, `PASS`, `PARTIAL`, `BLOCKED`, and `FAIL`; process status 2 means missing checks/evidence and status 1 means a failure. The report identifies each remaining required hook or evidence. In particular, a public `ACK` projection is not proof that the underlying authoritative ACK and State were correctly reconciled. For F16, repeat the test with the service and CLI set to `TEST_MODE=false` to exercise the disabled branch.
+
+**Live gate:** After A and B clear the [platform gates](platform-preflight.md) and [lifecycle start](CONTRACT.md#8-lifecycle-and-readiness-a-orchestrates-b-implements), confirm the specific test deployment with the team. Use the same command with `--kind live`, the agreed loopback origin repeated in `--confirm-target`, authorized `TEST_MODE`/`TEST_TOKEN`, and a new results path. Do not run against an existing Lab deployment. The CLI serializes cooperating C tools on a local port; reserve exclusive use of that deployment with the team as well.
+
+## Comparative runner
+
+```bash
+python tests/integration/experiment.py plan --kind mock --experiment-id mock-rehearsal \
+  --dataset runtime/c/mock-dataset.json
+python tests/integration/experiment.py preflight --kind mock --url http://127.0.0.1:8765 \
+  --dataset runtime/c/mock-dataset.json --slot 1
+```
+
+`plan` is offline and can print the 40-slot schedule without creating a file. `preflight` only reads the selected target. Both omit fault injection. A mock rehearsal may use `trial` with the same arguments plus `--confirm-target http://127.0.0.1:8765`; it takes at least 60 seconds and remains synthetic.
+
+For live measurements, declare an independent `--kind live` dataset. For each numbered slot, A starts and validates the selected mode and subscriptions using the team's orchestration; there is no public mode-query or mode-switch API. Set the CLI's `TELEMETRY_ACQUISITION_MODE` to the deployed mode and supply `--setup runtime/c/setup.json`. That file is an operator attestation: `condition` (`polling` or `notification`), `dashboard_refresh_off` (`true`), and sanitized strings `platform_validation`, `mode_and_subscriptions`, `software_revision`, `config_revision`, `environment`, `clock_quality`, and `measurement_sources` referencing the relevant validation and evidence. The software revision, shared configuration revision, and environment descriptions must match the first admitted slot; capture mode-dependent setup separately in `mode_and_subscriptions`. An attestation is not API verification of the mode. `seed: null` identifies the fixed deterministic PERSISTENT script.
+
+After read-only preflight, use `trial --kind live --url <origin> --confirm-target <origin> --dataset <dataset> --slot <number> --setup <file>`. The runner coordinates a fresh reset, waits for healthy A/IDLE, repeats the check after a three-second warm-up, records admission and dispatch intent durably, then attempts injection once. It makes no further reads during the 60-second window. The post-window API status is diagnostic only. Select the next slot explicitly; setup failures may be retried before admission, but a failed or interrupted admitted slot cannot be replaced. After an interruption, keep the deployment untouched until the admitted window ends and preserve whatever evidence is available. An unresolved intent is neither a counted HTTP attempt nor proof that no request was sent. A correlated receiver observation supplies a lower bound; full count coverage needs sender evidence and the usual coverage checks.
+
+## Offline reports and figures
+
+```bash
+python tests/integration/analysis.py --dataset runtime/c/dataset.json \
+  --device runtime/measurements/device.jsonl --controller runtime/measurements/controller.jsonl \
+  --evidence runtime/c/analysis-evidence.json --out-dir runtime/c/report
+```
+
+The generated artifacts are `trials.json`, `aggregate.json`, `report.md`, `comparison.svg`, `measurements-raw.jsonl` and `analysis-inputs.json`. Use a new or empty output directory by default. To regenerate in place, repeat the command with `--regenerate`; retain `.analysis-outputs.json`, the receipt written at successful generation, so the tool can verify the existing artifacts before replacing them. Edited or older unreceipted reports should be preserved and regenerated into a new directory. Unrelated files and input paths are never regeneration targets. For an offline synthetic reproduction, run `python -m unittest discover -s tests/integration -p test_analysis.py -v`: the tests generate, parse and compare temporary synthetic outputs.
+
+Use [measurement JSONL](contracts/schemas/measurement.schema.json) as produced by B. Supply only sanitized inputs, since the analysis preserves them, including invalid lines. Keep the predeclared schedule in the dataset; the paired-protocol check compares actual admissions with that schedule, independently of measurement coverage. The optional [evidence adapter format](../../tests/integration/analysis_evidence.py) maps existing A/B evidence to Run IDs: first fault-affected Event ID from Device, clock comparability, Controller monotonic outcomes and revocations through the window, and sender/receiver transport attempts with coverage. When clocks cannot establish the causal link, C can normalize independently corroborated fault-to-trigger-to-command evidence; matching IDs alone are insufficient. This format is local analysis input, not a new application interface. Runner attempts are taken from the dataset. Without sufficient evidence the report identifies incomplete coverage; an API success or wall-clock difference never establishes a timely success. Once measurements are verified and sanitized, keep the selected inputs, artifacts, and reproduction metadata under `results/`. Do not put mock, synthetic or raw secret-bearing datasets there.
+
+## Integrated demonstration (up to ten minutes)
+
+1. **0:00–2:00:** Show a ready A/IDLE run with fresh telemetry, and identify the actual CSE and paths.
+2. **2:00–5:00:** Inject `PERSISTENT` with the authorized CLI. Show the anomaly, command ID, observed B and confirmed outcome; match the CSE Command, ACK and State to that Run/Command ID.
+3. **5:00–7:00:** Reset and inject `BOTH_BAD`. Show `BLOCKED`, the alarm, and the absence of a switching command.
+4. **7:00–10:00:** Show the measured paired comparison, timing coverage, admitted failures, and deployment limits. Rehearse and playback-check a fallback recording of the same integrated workflow before delivery.
