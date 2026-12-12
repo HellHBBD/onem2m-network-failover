@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from uuid import uuid4
 
-from api_client import APIError, add_target, client_from, normal, target_lock, wait_status
+from api_client import APIError, add_target, api_diagnostic, client_from, normal, target_lock, wait_status
 
 
 SCENARIOS = {
@@ -50,12 +50,6 @@ class EvidenceGap(RuntimeError):
     """The observed behavior lacks the evidence needed to pass the case."""
 
 
-def api_diagnostic(error):
-    if error.uncertain:
-        return f'{error}; execution uncertain: the write may already have executed. Verify the target before retrying.'
-    return str(error)
-
-
 def history(client, run_id, resource, cap):
     data = client.call('/api/' + resource, query=f'?limit={cap}')
     require(data['run_id'] == run_id and len(data['items']) <= cap, 'Wrong run or history limit exceeded')
@@ -64,6 +58,34 @@ def history(client, run_id, resource, cap):
 
 def instant(value):
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def abnormal(path):
+    return path['status'] == 'DOWN' or path['latency_ms'] >= 100 or path['packet_loss_pct'] >= 10
+
+
+def check_path_quality(samples, run_id, active, applied, end, scenario):
+    covered = {}
+    for sample in samples:
+        taken = instant(sample['timestamp']).timestamp()
+        # A sample at the same timestamp might have been recorded before the write took effect.
+        if not applied < taken <= end:
+            continue
+        require(sample['run_id'] == run_id and sample['active_path'] == active,
+                f'Unexpected telemetry Run or active path during {scenario}')
+        usable = set()
+        for name, path in sample['paths'].items():
+            measured = instant(path['measured_at']).timestamp()
+            if applied < measured <= taken and taken - measured <= 3:
+                require(not abnormal(path), f'Path {name} was abnormal after {scenario} application')
+                usable.add(name)
+        if usable == {'A', 'B'}:
+            covered[sample['sequence']] = taken
+    sequences = sorted(covered)
+    if (len(sequences) < 2 or covered[sequences[0]] - applied > 3 or end - covered[sequences[-1]] > 3
+            or any(b != a + 1 or covered[b] - covered[a] > 3 for a, b in zip(sequences, sequences[1:]))):
+        raise EvidenceGap(f'Insufficient fresh post-application A/B telemetry during {scenario}')
+    return len(covered)
 
 
 def check_transient(telemetry, applied_at):
@@ -76,12 +98,42 @@ def check_transient(telemetry, applied_at):
         path = sample['paths']['A']
         age = (taken - instant(path['measured_at'])).total_seconds()
         if 0 <= age <= 3 and instant(path['measured_at']) >= instant(applied_at):
-            bad = path['status'] == 'DOWN' or path['latency_ms'] >= 100 or path['packet_loss_pct'] >= 10
-            valid.append((sample['sequence'], bad))
+            valid.append((sample['sequence'], abnormal(path)))
     require(len(valid) >= 2 and valid[0][1] and not any(bad for _, bad in valid[1:])
             and valid[1][0] == valid[0][0] + 1,
             'TRANSIENT requires one valid abnormal A sample followed by recovery on the next sample')
     return valid[0][0]
+
+
+def check_late_reconciliation(kind, events, issued, command_id, unknown_id, success_seen_at):
+    # The success read is an upper bound, not a substitute for the Controller's monotonic decision.
+    require(success_seen_at - issued.timestamp() > 5, 'F14 observed premature SUCCESS before timeout')
+    if unknown_id is not None:
+        require(unknown_id == command_id, 'UNKNOWN and subsequent SUCCESS refer to different commands')
+    if kind == 'mock':
+        # These messages are defined by our mock Timeline. Production ACK projections do not
+        # guarantee these labels or encode authoritative reconciliation in free-form text.
+        ack = [r for r in events if r['type'] == 'ACK' and r['command_id'] == command_id]
+        timeout = [instant(r['timestamp']) for r in ack if r['message'] == 'CONTROL_TIMEOUT: confirmation evidence missing']
+        late = [instant(r['timestamp']) for r in ack
+                if r['message'] == 'SUCCESS: late confirmation via retained ACK and state']
+        ordinary = [instant(r['timestamp']) for r in ack if r['message'] == 'SUCCESS: ACK and state confirmed']
+        require(not any(r['message'] == 'FAILED: ACK and A state confirmed' for r in ack),
+                'F14 retained a conflicting failed decision')
+        require(not any((t - issued).total_seconds() <= 5 for t in timeout + late + ordinary),
+                 'F14 observed premature timeout or SUCCESS')
+        require(not ordinary or not (late or timeout or unknown_id is not None),
+                'F14 retained ordinary SUCCESS instead of late reconciliation')
+        if timeout and late:
+            # All timeout observations must precede the first late decision.
+            # Repeated observations within either phase do not imply a transition.
+            require(max(timeout) <= min(late), 'F14 timeout follows confirmation')
+            if max(timeout) == min(late):
+                raise EvidenceGap('F14 timeout and late SUCCESS share a timestamp; order is unknown')
+            return 'mock_event_history'
+    if unknown_id is not None:
+        return 'sampled_status'
+    raise EvidenceGap('Timeout before SUCCESS was not established; authoritative Controller evidence is needed')
 
 
 def scenario_check(client, case, seconds):
@@ -96,6 +148,7 @@ def scenario_check(client, case, seconds):
         previous = None
     injection = client.inject(run_id, scenario)
     observed = {}
+    sampled = []
     if case in ('F01', 'F02', 'F10'):
         # Observe beyond three telemetry periods; final IDLE alone misses brief false alarms.
         deadline = time.monotonic() + min(seconds, 5)
@@ -103,20 +156,21 @@ def scenario_check(client, case, seconds):
             status = client.status()
             require(status['run_id'] == run_id and status['control_status'] == state
                     and status['active_path'] == active, 'Unexpected control or path transition')
+            if status['latest_telemetry'] is not None:
+                sampled.append(status['latest_telemetry'])
             time.sleep(0.25)
+        quality_end = time.time()
     if case == 'F14':
-        def unresolved(status):
-            require(status['control_status'] not in ('SUCCESS', 'FAILED'),
-                    'Command resolved without an observed UNKNOWN transition')
-            return status['control_status'] == 'UNKNOWN'
+        def resolved(status):
+            require(status['control_status'] != 'FAILED', 'F14 command failed instead of reconciling')
+            if status['control_status'] == 'UNKNOWN':
+                pending = status['pending_command_id']
+                require(observed.setdefault('unknown_command_id', pending) == pending,
+                        'Different commands observed in UNKNOWN')
+            return status['control_status'] == 'SUCCESS'
 
-        deadline = time.monotonic() + seconds
-        unknown = wait_status(client, run_id, unresolved, seconds)
-        observed['unknown_command_id'] = unknown['pending_command_id']
-        status = wait_status(client, run_id, lambda s: s['control_status'] == state,
-                             max(0, deadline - time.monotonic()))
-        require(status['last_command_id'] == observed['unknown_command_id'],
-                'UNKNOWN and subsequent SUCCESS refer to different commands')
+        status = wait_status(client, run_id, resolved, seconds)
+        success_seen_at = time.time()
     else:
         status = wait_status(client, run_id, lambda s: s['control_status'] == state, seconds)
     require(active is None or status['active_path'] == active, 'Unexpected observed path')
@@ -132,8 +186,10 @@ def scenario_check(client, case, seconds):
             raise EvidenceGap('No projected COMMAND establishes attribution to the tested scenario')
         require(len(commands) == 1 and commands[0]['command_id'], 'Expected exactly one projected command')
         command_id = commands[0]['command_id']
-        require(any(r['type'] == 'ACK' and r['command_id'] == command_id for r in events),
-                'No correlated control transition in event history')
+        if not any(r['type'] == 'ACK' and r['command_id'] == command_id for r in events):
+            if case == 'F14':
+                raise EvidenceGap('No correlated control transition in event history')
+            raise APIError('No correlated control transition in event history')
         if state == 'SUCCESS':
             require(status['last_command_id'] == command_id, 'Applied command does not match')
         if state == 'UNKNOWN':
@@ -144,13 +200,17 @@ def scenario_check(client, case, seconds):
             require(issued >= applied, 'F14 command was issued before scenario application')
             if issued == applied:
                 raise EvidenceGap('F14 command and scenario application have the same timestamp; order is unknown')
+            observed['timeout_evidence'] = check_late_reconciliation(
+                client.kind, events, issued, command_id, observed.get('unknown_command_id'), success_seen_at)
     if case in ('F04', 'F05'):
         require(any(r['type'] == 'ALARM' for r in events), 'No blocked alarm')
     if case == 'F01':
         require(not any(r['type'] == 'ALARM' for r in events), 'False alarm in NORMAL')
-        require(normal(status), 'Conditions did not remain normal')
     if previous is not None:
         require(status['last_command_id'] == previous['last_command_id'], 'Recovery changed applied command')
+    if case in ('F01', 'F10'):
+        observed['healthy_samples'] = check_path_quality(
+            [*sampled, *telemetry], run_id, active, instant(injection['applied_at']).timestamp(), quality_end, scenario)
     return {**observed, 'run_id': run_id, 'control_status': state, 'active_path': status['active_path'],
             'samples': len(telemetry), 'events': len(events), 'command_id': status['last_command_id']
             or status['pending_command_id'] or (commands[0]['command_id'] if commands else None)}

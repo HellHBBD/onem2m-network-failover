@@ -9,6 +9,7 @@ import unittest
 from xml.etree import ElementTree
 
 from analysis import analyze
+from analysis_evidence import ACTORS, http_counts, normalize
 from analysis_report import stats
 from experiment import plan
 
@@ -340,7 +341,8 @@ class AnalysisTest(unittest.TestCase):
                 self.transition(trial, 'revoked', 9000, 6000 * NS)
         rows, summary = self.result()
         self.assertEqual(summary['conditions']['notification']['admitted'], len(cases))
-        for row, (name, *_, outcome) in zip(rows, cases, strict=True):
+        self.assertEqual(len(rows), len(cases))
+        for row, (name, *_, outcome) in zip(rows, cases):
             with self.subTest(case=name):
                 self.assertEqual((row['trial_id'], row['outcome']), (name, outcome))
         self.assertEqual(rows[0]['metrics']['timely_confirmation_ms']['value'], 5000)
@@ -364,6 +366,189 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(summary['acceptance']['E01']['computed_status'], 'TARGET_NOT_MET')
         self.assertEqual(summary['acceptance']['E02']['computed_status'], 'NOT_EVALUABLE')
         self.assertEqual(summary['acceptance']['E04']['computed_status'], 'MANIFEST_CHECKS_MET')
+
+    def test_trigger_acquisition_and_execution_order(self):
+        for name, acquired, executed, clocks, trace in (
+            ('valid', 2800, 3300, True, False), ('early', 2800, 2500, True, False),
+            ('late', 2800, 4100, True, True), ('delayed-acquisition', 4100, 3300, True, True),
+            ('acquisition-before-send', 2100, 3300, True, False), ('explicit', 2800, 4100, False, True),
+            ('same-clock-inversion', 4100, 3300, False, True),
+        ):
+            trial = self.trial(name, 'notification')
+            self.command(trial)
+            self.row(trial, 'TELEMETRY_ACQUIRED', acquired, 'trigger')
+            self.row(trial, 'COMMAND_EXECUTED', executed, 'trigger', 'cmd')
+            self.transition(trial, 'confirmed', 3500, 500 * NS)
+            evidence = self.aux['runs'][trial['run_id']]
+            evidence['clock']['cross_process'] = clocks
+            if trace:
+                evidence['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
+        rows, summary = self.result()
+        self.assertEqual(summary['conditions']['notification']['admitted'], 7)
+        for row in rows:
+            with self.subTest(case=row['trial_id']):
+                valid = row['trial_id'] in ('valid', 'explicit')
+                self.assertEqual(row['outcome'], 'timely_success' if valid else 'other_unresolved')
+                self.assertEqual(row['metrics']['timely_confirmation_ms']['value'], 500 if valid else None)
+                if not valid:
+                    self.assertEqual(row['fault_attribution']['status'], 'invalid')
+
+    def test_causal_conflicts_survive_measurement_normalization(self):
+        cases = (
+            ('two-impossible', (4100, 4200), (), (), True, False, False),
+            ('two-impossible-explicit', (4100, 4200), (), (), True, True, False),
+            ('mixed', (2800, 4100), (), (), True, False, False),
+            ('mixed-explicit', (2800, 4100), (), (), True, True, False),
+            ('issuance', (2800,), (4100,), (), True, False, False),
+            ('issuance-explicit', (2800,), (4100,), (), True, True, False),
+            ('exact-duplicates', (2800, 2800), (), (), True, False, True),
+            ('optional-absent', (), (), (), True, False, True),
+            ('valid', (2800,), (), (), True, False, True),
+            ('consistent-order-conflict', (2700, 2800), (), (), True, False, True),
+            ('unrelated-event', (2800,), (), (4100, 4200), True, False, True),
+            ('explicit-incomparable', (2100,), (), (), False, True, True),
+        )
+        for name, acquired, issued, unrelated, comparable, trace, _ in cases:
+            trial = self.trial(name, 'notification')
+            self.command(trial)
+            for offset in acquired:
+                self.row(trial, 'TELEMETRY_ACQUIRED', offset, 'trigger')
+            for offset in issued:
+                self.row(trial, 'COMMAND_SENT', offset, 'trigger', 'cmd')
+            for offset in unrelated:
+                self.row(trial, 'TELEMETRY_ACQUIRED', offset, 'unrelated')
+            self.transition(trial, 'confirmed', 3500, 500 * NS)
+            evidence = self.aux['runs'][trial['run_id']]
+            evidence['clock']['cross_process'] = comparable
+            if trace:
+                evidence['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
+        rows, summary = self.result()
+        self.assertEqual(summary['measurement_status'], {'in_window': sum(map(len, self.rows.values()))})
+        self.assertEqual(len(rows), len(cases))
+        for row, (name, *_, valid) in zip(rows, cases):
+            with self.subTest(case=name):
+                self.assertEqual(row['outcome'], 'timely_success' if valid else 'other_unresolved')
+                self.assertEqual(row['metrics']['timely_confirmation_ms']['value'], 500 if valid else None)
+                if not valid:
+                    self.assertEqual(row['fault_attribution']['status'], 'invalid')
+
+    def test_e01_cannot_improve_when_causal_conflicts_are_added(self):
+        schedule = self.manifest['schedule'] = plan('causal conflict boundary', 'mock')['schedule']
+        notification = []
+        for slot in schedule:
+            trial = self.trial(slot['trial_id'], slot['condition'], pair=slot['pair_id'], seed=slot['seed'])
+            trial.update(slot)
+            if slot['condition'] == 'notification':
+                notification.append(trial)
+                self.command(trial)
+                self.transition(trial, 'confirmed', 3500, 500 * NS)
+        for trial in notification[:2]:
+            self.row(trial, 'TELEMETRY_ACQUIRED', 4100, 'trigger')
+
+        def check_boundary():
+            rows, summary = self.result()
+            self.assertEqual(summary['measurement_status'], {'in_window': sum(map(len, self.rows.values()))})
+            self.assertEqual([r['trial_id'] for r in rows], [s['trial_id'] for s in schedule])
+            condition = summary['conditions']['notification']
+            self.assertEqual(condition['admitted'], 20)
+            self.assertEqual(summary['conditions']['polling']['admitted'], 20)
+            self.assertEqual(summary['acceptance']['E04']['computed_status'], 'MANIFEST_CHECKS_MET')
+            self.assertEqual(summary['acceptance']['E01']['status'], 'SYNTHETIC_ONLY')
+            self.assertEqual((condition['outcomes']['timely_success'], condition['outcomes']['other_unresolved'],
+                              condition['metrics']['timely_confirmation_ms']['n'],
+                              summary['acceptance']['E01']['computed_status']), (18, 2, 18, 'TARGET_NOT_MET'))
+            affected = next(r for r in rows if r['trial_id'] == notification[0]['trial_id'])
+            self.assertIsNone(affected['metrics']['timely_confirmation_ms']['value'])
+
+        check_boundary()
+        self.row(notification[0], 'TELEMETRY_ACQUIRED', 4200, 'trigger')
+        check_boundary()
+
+    def test_confirmation_timing_matches_credited_decision(self):
+        for i, slot in enumerate(plan('confirmation', 'mock')['schedule']):
+            trial = self.trial(slot['trial_id'], slot['condition'], pair=slot['pair_id'], seed=slot['seed'])
+            trial.update(slot)
+            if slot['condition'] != 'notification':
+                continue
+            latency = 3500 if i == 38 else 2800
+            self.command(trial, wall_elapsed=500 if i == 1 else latency)
+            self.transition(trial, 'confirmed', 7800 if i == 1 else 3000 + latency,
+                            (4800 if i == 1 else latency - 1) * NS)
+        self.manifest['schedule'] = plan('confirmation', 'mock')['schedule']
+        rows, summary = self.result()
+        self.assertEqual(rows[1]['outcome'], 'timely_success')
+        self.assertIn('same first confirmation', rows[1]['metrics']['confirmation_ms']['reason'] or '')
+        stats = summary['conditions']['notification']['metrics']['timely_confirmation_ms']
+        self.assertEqual((stats['n'], stats['eligible'], stats['p95']), (19, 20, 3500))
+        self.assertEqual(summary['acceptance']['E01']['computed_status'], 'TARGET_MET')
+        self.assertNotEqual(summary['acceptance']['E02']['computed_status'], 'TARGET_MET')
+
+    def test_failure_requires_uncontradicted_end_of_window_evidence(self):
+        cases = (
+            ('ok', 'confirmed', 'OK', True, False, 3500, 'timely_success'),
+            ('failed-vs-confirmed', 'confirmed', 'FAILED', True, False, 3500, 'other_unresolved'),
+            ('ok-vs-failed', 'failed', 'OK', True, False, 3500, 'other_unresolved'),
+            ('ok-vs-incomplete', 'failed', 'OK', False, False, 3500, 'other_unresolved'),
+            ('failed', 'failed', 'FAILED', True, False, 3500, 'confirmed_failure'),
+            ('failure-without-device-log', 'failed', None, True, False, 3500, 'confirmed_failure'),
+            ('late-conflict', 'failed', 'OK', True, False, 8500, 'unresolved_after_timeout'),
+            ('revoked-failure', 'failed', 'FAILED', True, True, 3500, 'other_unresolved'),
+            ('incomplete-failure', 'failed', 'FAILED', False, False, 3500, 'other_unresolved'),
+        )
+        for name, decision, execution, complete, revoked, at, _ in cases:
+            trial = self.trial(name, 'notification')
+            self.command(trial, confirmation=decision == 'confirmed')
+            if execution:
+                self.row(trial, 'COMMAND_EXECUTED', 3300, 'trigger', 'cmd', execution)
+            self.transition(trial, decision, at, (at - 3000) * NS)
+            self.aux['runs'][trial['run_id']]['controller']['complete'] = complete
+            if revoked:
+                self.transition(trial, 'revoked', 59000, 56000 * NS)
+        rows, _ = self.result()
+        self.assertEqual([(r['trial_id'], r['outcome']) for r in rows], [(c[0], c[-1]) for c in cases])
+
+    def test_acknowledged_injection_requires_measured_http_attempt(self):
+        trial = self.trial('acknowledged', 'notification')
+        complete = {'http_coverage': dict.fromkeys(ACTORS, 'sender_complete')}
+        self.assertEqual(http_counts(dict(trial, injection_dispatch='NOT_SENT'), complete, [])['count'], 0)
+        trial['injection_dispatch'] = 'ACKNOWLEDGED'
+        self.assertIsNone(http_counts(trial, complete, [])['count'])
+        attempt = self.attempt(trial, 'injection', sender='runner', receiver='controller', request_class='fault_injection')
+        receiver = dict(attempt, observation='receiver')
+        self.assertIsNone(http_counts(trial, complete, [receiver])['count'])
+        self.assertEqual(http_counts(trial, complete, [receiver])['observed_lower_bound'], 1)
+        _, rows = normalize({'http_attempts': [attempt, attempt, receiver]})
+        self.assertEqual(http_counts(trial, complete, rows)['count'], 1)
+        self.assertIsNone(http_counts(trial, complete, [attempt, dict(attempt, attempt_id='other')])['count'])
+        with self.assertRaisesRegex(ValueError, 'conflicting'):
+            normalize({'http_attempts': [attempt, dict(receiver, run_id='other')]})
+
+    def test_not_sent_reconciles_observed_injection_attempts(self):
+        trial = self.trial('not-sent', 'notification')
+        trial['injection_dispatch'] = 'NOT_SENT'
+        self.aux['runs'][trial['run_id']]['http_coverage'] = dict.fromkeys(ACTORS, 'sender_complete')
+        sender = self.attempt(trial, 'injection', sender='runner', receiver='controller', request_class='fault_injection')
+        receiver = dict(sender, observation='receiver')
+        for name, observations, complete, lower_bound, sender_counts, receiver_counts, conflict in (
+            ('absent', [], True, 0, {}, {}, False),
+            ('sender', [sender], False, 1, {'fault_injection': 1}, {}, True),
+            ('receiver', [receiver], False, 1, {}, {'fault_injection': 1}, True),
+            ('deduplicated', [sender, receiver, sender], False, 1, {'fault_injection': 1}, {}, True),
+            ('receiver-with-other-send', [receiver, dict(sender, attempt_id='other', **{'class': 'other'})],
+             False, 2, {'other': 1}, {'fault_injection': 1}, True),
+            ('other-run', [dict(sender, run_id='other')], False, None, {}, {}, False),
+            ('other-operation', [dict(sender, **{'class': 'other'})], True, 1, {'other': 1}, {}, False),
+            ('out-of-window', [dict(sender, started_at_ms=trial['window_end_ms'])], True, 0, {}, {}, False),
+        ):
+            with self.subTest(case=name):
+                self.aux['http_attempts'] = observations
+                rows, _ = self.result()
+                result = rows[0]['http']
+                self.assertEqual((result['complete'], result['count'], result['observed_lower_bound'],
+                                  result['sender_by_class'], result['receiver_lower_bound_by_class']),
+                                 (complete, lower_bound if complete else None, lower_bound,
+                                  sender_counts, receiver_counts))
+                self.assertEqual(result['not_sent_dispatch_conflict'], conflict)
 
     def test_admission_prefix_and_interleaved_or_duplicate_slots(self):
         schedule = plan('plan', 'mock')['schedule']

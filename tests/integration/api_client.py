@@ -22,6 +22,12 @@ class APIError(RuntimeError):
         self.uncertain = uncertain
 
 
+def api_diagnostic(error):
+    if error.uncertain:
+        return f'{error}; execution uncertain: the write may already have executed. Verify the target before retrying.'
+    return str(error)
+
+
 class InvalidChunkDelimiter(HTTPException):
     pass
 

@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 import time
 from uuid import uuid4
 
-from api_client import APIError, add_target, client_from, normal, target_lock, wait_status
+from api_client import APIError, add_target, api_diagnostic, client_from, normal, target_lock, wait_status
 
 
 WINDOW_MS = 60_000
@@ -99,11 +99,14 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
     client.on_send = lambda path, _: record(setup_attempts, None,
                                            'reset' if path.endswith('/reset') else 'pre_admission_probe',
                                            'peer_readiness')
+    operation = 'status'
     try:
         initial = client.status()
+        operation = 'reset'
         run_id = client.reset(initial['run_id'])
         if any(row['run_id'] == run_id for row in dataset['trials']):
             raise APIError('Reset returned a Run ID already admitted to this experiment')
+        operation = 'readiness'
         wait_status(client, run_id, normal, observe)
         sleep(dataset['protocol']['warmup_ms'] / 1000)
         initial = client.status()
@@ -111,9 +114,10 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
             raise APIError('Initial A / IDLE and healthy paths not sustained after warm-up')
     except APIError as exc:
         dataset['setup_failures'].append({**slot, 'at_ms': now_ms(), 'reason': str(exc), 'setup': setup,
+                                          'operation': operation, 'uncertain': exc.uncertain,
                                           'runner_http_attempts': setup_attempts})
         checkpoint()
-        raise
+        raise APIError(f'{operation}: {exc}', uncertain=exc.uncertain) from exc
     finally:
         client.on_send = None
 
@@ -127,10 +131,15 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
 
     started = None
 
+    def require_open_window():
+        if time.monotonic() >= deadline:
+            raise APIError('Observation window expired before injection dispatch')
+
     def attempt(path, method):
         nonlocal started
         if path == '/api/test/scenario' and method == 'post':
             started = now_ms()
+            require_open_window()  # Client calls this after connect, immediately before request().
 
     def sent(path, method):
         if path == '/api/test/scenario' and method == 'post':
@@ -140,6 +149,7 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
     client.on_sent = sent
     try:
         try:
+            require_open_window()  # Admission checkpoint may have consumed the window.
             trial['injection'] = client.inject(run_id, SCRIPT)
             trial['injection_dispatch'] = 'ACKNOWLEDGED'
         except APIError as exc:
@@ -223,7 +233,9 @@ def main():
             trial = execute(client, dataset, args.dataset, slot, setup, args.observe)
             print(json.dumps(trial, indent=2))
             return 1 if trial.get('injection_error') or trial.get('diagnostic_error') else 0
-    except (APIError, ValueError, KeyError, TypeError, OSError) as exc:
+    except APIError as exc:
+        parser.exit(1, f'{api_diagnostic(exc)}\n')
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         parser.exit(1, f'{exc}\n')
     except KeyboardInterrupt:
         parser.exit(130, 'Interrupted. Any admitted trial stays in the dataset.\n')

@@ -11,9 +11,10 @@ from unittest.mock import Mock, patch
 
 from acceptance import run_checks
 from analysis_evidence import http_counts
-from api_client import APIError, Client
+from api_client import APIError, Client, FramedConnection
 from experiment import execute, plan, write_json
-from mock_api import MockAPI, MockServer
+from mock_api import Handler, MockAPI, MockServer
+from test_acceptance_transport import TOKEN, running
 
 
 class RunnerTest(unittest.TestCase):
@@ -52,6 +53,63 @@ class RunnerTest(unittest.TestCase):
         self.client.inject.assert_not_called()
         self.assertEqual(len(self.read()['setup_failures']), 1)
         self.assertEqual(self.read()['trials'], [])
+
+    def test_setup_reset_uncertainty_survives_persistence(self):
+        for uncertain in (False, True):
+            self.client.reset.side_effect = APIError('reset acknowledgement unavailable', uncertain=uncertain)
+            with self.assertRaisesRegex(APIError, 'reset acknowledgement unavailable'):
+                execute(self.client, self.dataset, self.path, self.slot, {}, 5)
+        failures = self.read()['setup_failures']
+        self.assertEqual([(row.get('operation'), row.get('uncertain')) for row in failures],
+                         [('reset', False), ('reset', True)])
+        self.assertEqual(failures[0]['reason'], failures[1]['reason'])
+        self.assertEqual(self.read()['trials'], [])
+        self.client.inject.assert_not_called()
+
+    def test_expired_window_after_checkpoint_or_before_send(self):
+        for delay in ('checkpoint', 'before-send', 'none'):
+            with self.subTest(delay=delay):
+                dataset = plan('expiry', 'mock')
+                now = 0
+                transmissions = []
+                ready = {'run_id': 'new-run', 'control_status': 'IDLE', 'active_path': 'A',
+                         'pending_command_id': None, 'last_command_id': None}
+                self.client.status.side_effect = [{'run_id': 'initial'}, ready, ready]
+
+                def persist(path, data):
+                    nonlocal now
+                    write_json(path, data)
+                    if delay == 'checkpoint':
+                        now = 61
+
+                def inject(*_):
+                    nonlocal now
+                    if delay == 'before-send':
+                        now = 60
+                    self.client.on_send('/api/test/scenario', 'post')
+                    transmissions.append(now)
+                    self.client.on_sent('/api/test/scenario', 'post')
+                    return {'run_id': 'new-run', 'scenario': 'PERSISTENT'}
+
+                self.client.inject.reset_mock(side_effect=True)
+                self.client.inject.side_effect = inject
+                with patch('experiment.wait_status'), patch('experiment.normal', return_value=True), \
+                        patch('experiment.time.monotonic', side_effect=lambda: now), \
+                        patch('experiment.now_ms', side_effect=lambda: now * 1000), \
+                        patch('experiment.write_json', side_effect=persist):
+                    execute(self.client, dataset, self.path, self.slot, {}, 5, sleep=lambda _: None)
+                trial, = self.read()['trials']
+                self.assertEqual((trial['admitted_at_ms'], trial['window_end_ms']), (0, 60_000))
+                if delay == 'none':
+                    self.assertEqual(trial['injection_dispatch'], 'ACKNOWLEDGED')
+                    self.assertEqual(transmissions, [0])
+                else:
+                    self.assertEqual(transmissions, [])
+                    self.assertEqual(trial['injection_dispatch'], 'NOT_SENT')
+                    self.assertIn('window expired', trial['injection_error'])
+                    self.assertEqual(trial['runner_http_attempts'], [])
+                    if delay == 'checkpoint':
+                        self.client.inject.assert_not_called()
 
     def test_admission_precedes_failed_send_and_survives(self):
         initial = {'run_id': 'new-run', 'control_status': 'IDLE', 'active_path': 'A',
@@ -167,6 +225,72 @@ class RunnerTest(unittest.TestCase):
 
 
 class ClientSmoke(unittest.TestCase):
+    def test_experiment_cli_reports_applied_reset_with_lost_acknowledgement(self):
+        writes = []
+
+        class ResetReplyLost(Handler):
+            def send_payload(self, status, data, content_type, **kwargs):
+                if self.command != 'POST':
+                    return super().send_payload(status, data, content_type, **kwargs)
+                self.send_response(status)
+                self.send_header('Content-Type', content_type)
+                self.send_header('X-Dashboard-Mock', 'true')
+                self.send_header('Content-Length', str(len(data) + 10))
+                self.end_headers()
+                self.wfile.write(data)
+
+        class RecordingAPI(MockAPI):
+            def write(self, path, body):
+                writes.append(path)
+                return super().write(path, body)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'dataset.json'
+            write_json(path, plan('reset response loss', 'mock'), create=True)
+            api = RecordingAPI(test_mode=True, token=TOKEN)
+            server = MockServer(0, api)
+            server.RequestHandlerClass = ResetReplyLost
+            before = api.timeline.run_id
+            with running(server) as url:
+                args = [sys.executable, '-B', str(Path(__file__).with_name('experiment.py')), 'trial',
+                        '--kind', 'mock', '--url', url, '--confirm-target', url, '--dataset', str(path), '--slot', '1']
+                result = subprocess.run(args, timeout=5, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('reset:', result.stderr)
+            self.assertIn('execution uncertain', result.stderr)
+            self.assertIn('incomplete HTTP response body', result.stderr)
+            self.assertNotIn(TOKEN, result.stderr)
+            self.assertNotEqual(api.timeline.run_id, before)
+            self.assertEqual(writes, ['/api/test/reset'])
+            dataset = json.loads(path.read_text())
+            self.assertEqual(dataset['trials'], [])
+            failure, = dataset['setup_failures']
+            self.assertEqual((failure['operation'], failure['uncertain']), ('reset', True))
+
+    def test_connection_delay_cannot_dispatch_expired_injection(self):
+        api = MockAPI(test_mode=True, token=TOKEN)
+        now = 0
+        connect = FramedConnection.connect
+
+        def delayed(connection):
+            nonlocal now
+            connect(connection)
+            if client.on_sent is not None:
+                now = 61
+
+        with TemporaryDirectory() as directory, running(MockServer(0, api)) as url:
+            client = Client(url, 'mock', confirm=url)
+            dataset = plan('connection delay', 'mock')
+            path = Path(directory) / 'dataset.json'
+            with patch('experiment.wait_status'), patch('experiment.normal', return_value=True), \
+                    patch('experiment.time.monotonic', side_effect=lambda: now), \
+                    patch.object(FramedConnection, 'connect', delayed):
+                row = execute(client, dataset, path, dataset['schedule'][0], {}, 5, sleep=lambda _: None)
+            self.assertEqual(row['injection_dispatch'], 'NOT_SENT')
+            self.assertIn('window expired', row['injection_error'])
+            self.assertFalse(any(r['scope'] == 'trial' for r in row['runner_http_attempts']))
+            self.assertEqual(api.timeline.scenario, 'NORMAL')
+
     def test_loopback_target_auth_and_blocked_reporting(self):
         env = {'TEST_MODE': 'true', 'TEST_TOKEN': 'synthetic-runner-test'}
         with MockServer(0, MockAPI(test_mode=True, token=env['TEST_TOKEN'])) as server, patch.dict(os.environ, env):

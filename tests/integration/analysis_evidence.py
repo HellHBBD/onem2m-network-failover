@@ -114,6 +114,11 @@ def normalize(data):
         key = (row["sender"], row["receiver"], row["attempt_id"], row["observation"])
         require(key not in unique or unique[key] == row, f"{where}: conflicting duplicate attempt")
         unique[key] = row
+    for key, row in unique.items():
+        if row['observation'] == 'receiver' and (sender := unique.get((*key[:3], 'sender'))):
+            require(all(row[k] == sender[k] for k in ('class', 'scope'))
+                    and (None in (row['run_id'], sender['run_id']) or row['run_id'] == sender['run_id']),
+                    'evidence.http_attempts: conflicting correlated attempt identity')
     # Sender wins for a correlated attempt even if its receiver observed it in a
     # different window. Retain the original evidence separately for diagnosis.
     return runs, [row for key, row in unique.items()
@@ -141,11 +146,14 @@ def http_counts(trial, evidence, attempts):
             unattributed.append(row)
     injection_rows = [row for row in directions.get(('runner', 'controller'), [])
                       if row['class'] == 'fault_injection']
+    not_sent_conflict = trial.get('injection_dispatch') == 'NOT_SENT' and bool(injection_rows)
+    if not_sent_conflict:
+        coverage['runner'] = 'partial'
     dispatch_gap = (trial.get('injection_dispatch') in {'INTENT', 'UNCERTAIN'}
                     or (not trial.get('injection_dispatch')
                         and trial.get('runner_state') == 'INTERRUPTED_OR_IN_PROGRESS'))
     dispatch_evidence = None
-    if dispatch_gap:
+    if dispatch_gap or trial.get('injection_dispatch') == 'ACKNOWLEDGED':
         if len(injection_rows) == 1 and injection_rows[0]['observation'] == 'sender':
             dispatch_evidence = 'sender_observed'
         else:
@@ -153,9 +161,15 @@ def http_counts(trial, evidence, attempts):
             coverage['runner'] = 'partial'
     sender_count, receiver_count = Counter(), Counter()
     suppressed_receivers = 0
-    for (actor, _), rows in directions.items():
+    for (actor, target), rows in directions.items():
         sender = [row for row in rows if row["observation"] == "sender"]
         receiver = [row for row in rows if row["observation"] == "receiver"]
+        if not_sent_conflict and (actor, target) == ('runner', 'controller'):
+            # Unrelated sender records in this direction cannot erase the
+            # receiver-only evidence that disproves the dispatch declaration.
+            if not any(row['class'] == 'fault_injection' for row in sender):
+                receiver_count.update(row['class'] for row in receiver if row['class'] == 'fault_injection')
+                receiver = [row for row in receiver if row['class'] != 'fault_injection']
         if sender or coverage[actor] == "sender_complete":
             sender_count.update(row["class"] for row in sender)
             suppressed_receivers += len(receiver)
@@ -166,7 +180,9 @@ def http_counts(trial, evidence, attempts):
                 and not unattributed and not suppressed_receivers)
     return {
         "coverage": coverage, "complete": complete,
-        'interrupted_dispatch_evidence': dispatch_evidence,
+        'interrupted_dispatch_evidence': dispatch_evidence if dispatch_gap else None,
+        'acknowledged_dispatch_evidence': dispatch_evidence if trial.get('injection_dispatch') == 'ACKNOWLEDGED' else None,
+        'not_sent_dispatch_conflict': not_sent_conflict,
         "count": observed if complete else None,
         "observed_lower_bound": observed if observed or complete else None,
         "sender_by_class": dict(sorted(sender_count.items())),

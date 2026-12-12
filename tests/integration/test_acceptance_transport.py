@@ -1,6 +1,7 @@
 """Local transport framing and observable scenario regressions."""
 
 from contextlib import contextmanager
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from acceptance import run_checks
+from acceptance import instant, run_checks
 from api_client import APIError, Client
 from mock_api import Handler, MockAPI, MockServer
 
@@ -183,6 +184,131 @@ class WriteOutcomeTest(unittest.TestCase):
 
 
 class ScenarioOracleTest(unittest.TestCase):
+    def controlled_case(self, case, mode, kind='mock'):
+        now, wall = 0.0, time.time()
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        class ScenarioAPI(MockAPI):
+            hide_telemetry = False
+
+            def write(self, path, body):
+                scenario = body.get('scenario')
+                if mode == 'missing' and scenario == {'F01': 'NORMAL', 'F10': 'RECOVERY'}[case]:
+                    self.hide_telemetry = True
+                replacement = {'ignored': ('RECOVERY', 'PERSISTENT'), 'transient': ('NORMAL', 'TRANSIENT')}.get(mode)
+                if replacement and scenario == replacement[0]:
+                    result = super().write(path, {**body, 'scenario': replacement[1]})
+                    return {**result, 'scenario': scenario}
+                return super().write(path, body)
+
+            def read(self, path, limit):
+                result = super().read(path, limit)
+                if path == '/api/status' and mode.startswith('rapid'):
+                    # Replace the pending reconciliation time before the timeout fires.
+                    actions = self.timeline.actions
+                    if len(actions) == 2 and actions[0][2] == 'UNKNOWN':
+                        actions[1] = (actions[0][0] + 9, 'ack', 'SUCCESS')
+                if path == '/api/status' and mode == 'failback' and self.timeline.scenario == 'RECOVERY':
+                    result.update(active_path='A', control_status='IDLE', last_command_id=None)
+                if path == '/api/status' and self.hide_telemetry:
+                    result['latest_telemetry'] = None
+                if path == '/api/telemetry' and self.hide_telemetry:
+                    result['items'] = []
+                if path == '/api/events' and mode == 'extra-command':
+                    row = next(item for item in result['items'] if item['type'] == 'COMMAND')
+                    result['items'].insert(1, {**row, 'event_id': row['event_id'] + '-extra', 'command_id': 'extra'})
+                if path == '/api/events' and mode in ('no-timeout', 'rapid-no-timeout', 'reversed'):
+                    result['items'] = [dict(item) for item in result['items']]
+                    timeout = next(item for item in result['items'] if 'CONTROL_TIMEOUT' in item['message'])
+                    if mode.endswith('no-timeout'):
+                        result['items'].remove(timeout)
+                    else:
+                        result['items'][-1]['timestamp'], timeout['timestamp'] = timeout['timestamp'], result['items'][-1]['timestamp']
+                        result['items'].sort(key=lambda item: (item['timestamp'], item['event_id']))
+                if path == '/api/events' and mode in ('rapid-failed', 'rapid-renewed-timeout', 'rapid-tied',
+                                                       'rapid-repeated', 'rapid-unrelated', 'rapid-ordinary-success'):
+                    items = result['items'] = [dict(item) for item in result['items']]
+                    timeout = next(item for item in items if item['message'].startswith('CONTROL_TIMEOUT:'))
+                    success = next(item for item in items if item['message'].startswith('SUCCESS:'))
+                    if mode == 'rapid-tied':
+                        success['timestamp'] = timeout['timestamp']
+                    elif mode == 'rapid-ordinary-success':
+                        success['message'] = 'SUCCESS: ACK and state confirmed'
+                    else:
+                        extra = dict(timeout, event_id=timeout['event_id'] + '-extra')
+                        if mode == 'rapid-renewed-timeout':
+                            # The poll sees both reconciliation and this later retained observation.
+                            extra['timestamp'] = self.timeline.stamp(self.clock())
+                        elif mode in ('rapid-failed', 'rapid-unrelated'):
+                            extra['message'] = 'FAILED: ACK and A state confirmed'
+                            at = instant(timeout['timestamp']) + timedelta(milliseconds=4)
+                            extra['timestamp'] = at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                            if mode == 'rapid-unrelated':
+                                extra['command_id'] = 'unrelated-command'
+                        items.append(extra)
+                    items.sort(key=lambda item: (item['timestamp'], item['event_id']))
+                return result
+
+        clock = SimpleNamespace(monotonic=lambda: now, time=lambda: wall + now, sleep=sleep)
+        api = ScenarioAPI(test_mode=True, token=TOKEN, clock=lambda: round(now * 1000))
+        server = MockServer(0, api)
+        if kind == 'live':
+            class UnmarkedReceiver(Handler):
+                def send_header(self, keyword, value):
+                    if keyword != 'X-Dashboard-Mock':
+                        super().send_header(keyword, value)
+
+            server.RequestHandlerClass = UnmarkedReceiver
+        with running(server) as url, patch('api_client.time', clock), patch('acceptance.time', clock):
+            row, = run_checks(Client(url, kind, timeout=5, confirm=url), [case], 15)['checks']
+        return row
+
+    def test_f10_requires_observed_recovery_without_additional_switch(self):
+        for mode, expected in (('valid', 'MOCK_PASS'), ('ignored', 'FAIL'), ('missing', 'PARTIAL'),
+                               ('failback', 'FAIL'), ('extra-command', 'FAIL')):
+            with self.subTest(mode=mode):
+                row = self.controlled_case('F10', mode)
+                self.assertEqual(row['result'], expected, row)
+                if mode == 'failback':
+                    self.assertIn('Unexpected control or path transition', row['reason'])
+        row = self.controlled_case('F10', 'valid', kind='live')
+        self.assertEqual(row['result'], 'PASS', row)
+
+    def test_f01_checks_intermediate_telemetry(self):
+        for mode, expected in (('valid', 'MOCK_PASS'), ('transient', 'FAIL'), ('missing', 'PARTIAL')):
+            with self.subTest(mode=mode):
+                row = self.controlled_case('F01', mode)
+                self.assertEqual(row['result'], expected, row)
+
+    def test_f14_rapid_reconciliation_and_retained_timeout(self):
+        for mode, expected in (('rapid', 'MOCK_PASS'), ('no-timeout', 'MOCK_PASS'), ('reversed', 'FAIL')):
+            with self.subTest(mode=mode):
+                row = self.controlled_case('F14', mode)
+                self.assertEqual(row['result'], expected, row)
+        row = self.controlled_case('F14', 'rapid-no-timeout')
+        self.assertEqual(row['result'], 'PARTIAL', row)
+        row = self.controlled_case('F14', 'rapid', kind='live')
+        self.assertEqual(row['result'], 'PARTIAL', row)
+        self.assertIn('authoritative Controller evidence', row['reason'])
+
+    def test_f14_checks_complete_mock_decision_history(self):
+        for mode, expected, reason in (
+            ('rapid-failed', 'FAIL', 'failed decision'),
+            ('rapid-renewed-timeout', 'FAIL', 'timeout follows confirmation'),
+            ('rapid-ordinary-success', 'FAIL', 'ordinary SUCCESS'),
+            ('rapid-tied', 'PARTIAL', 'order is unknown'),
+            ('rapid-repeated', 'MOCK_PASS', None),
+            ('rapid-unrelated', 'MOCK_PASS', None),
+        ):
+            with self.subTest(mode=mode):
+                row = self.controlled_case('F14', mode)
+                self.assertEqual(row['result'], expected, row)
+                if reason:
+                    self.assertIn(reason, row['reason'])
+
     def exercise(self, case, substitute=None):
         class ScenarioAPI(MockAPI):
             def write(self, route, body):
@@ -206,7 +332,7 @@ class ScenarioOracleTest(unittest.TestCase):
     def test_f14_requires_unknown_then_matching_success(self):
         wrong = self.exercise('F14', 'PERSISTENT')
         self.assertEqual(wrong['result'], 'FAIL')
-        self.assertIn('without an observed UNKNOWN', wrong['reason'])
+        self.assertIn('premature SUCCESS', wrong['reason'])
         valid = self.exercise('F14')
         self.assertEqual(valid['result'], 'MOCK_PASS', valid)
         self.assertEqual(valid['observation']['unknown_command_id'], valid['observation']['command_id'])
