@@ -105,7 +105,7 @@ def check_transient(telemetry, applied_at):
     return valid[0][0]
 
 
-def check_late_reconciliation(kind, events, issued, command_id, unknown_id, success_seen_at):
+def check_late_reconciliation(kind, events, issued, command_id, unknown_id, unknown_updated_at, success_seen_at):
     # The success read is an upper bound, not a substitute for the Controller's monotonic decision.
     require(success_seen_at - issued.timestamp() > 5, 'F14 observed premature SUCCESS before timeout')
     if unknown_id is not None:
@@ -128,6 +128,13 @@ def check_late_reconciliation(kind, events, issued, command_id, unknown_id, succ
             # All timeout observations must precede the first late decision.
             # Repeated observations within either phase do not imply a transition.
             require(max(timeout) <= min(late), 'F14 timeout follows confirmation')
+        if late and unknown_updated_at is not None:
+            # updated_at dates the snapshot, not its retrieval or the transition into UNKNOWN.
+            first_success = min(late)
+            require(unknown_updated_at <= first_success, 'F14 UNKNOWN snapshot was updated after retained late SUCCESS')
+            if unknown_updated_at == first_success:
+                raise EvidenceGap('F14 UNKNOWN snapshot and retained late SUCCESS share a timestamp; order is unknown')
+        if timeout and late:
             if max(timeout) == min(late):
                 raise EvidenceGap('F14 timeout and late SUCCESS share a timestamp; order is unknown')
             return 'mock_event_history'
@@ -161,12 +168,18 @@ def scenario_check(client, case, seconds):
             time.sleep(0.25)
         quality_end = time.time()
     if case == 'F14':
+        unknown_updated_at = None
+
         def resolved(status):
+            nonlocal unknown_updated_at
             require(status['control_status'] != 'FAILED', 'F14 command failed instead of reconciling')
             if status['control_status'] == 'UNKNOWN':
                 pending = status['pending_command_id']
                 require(observed.setdefault('unknown_command_id', pending) == pending,
                         'Different commands observed in UNKNOWN')
+                if client.kind == 'mock':
+                    updated_at = instant(status['updated_at'])
+                    unknown_updated_at = max(unknown_updated_at or updated_at, updated_at)
             return status['control_status'] == 'SUCCESS'
 
         status = wait_status(client, run_id, resolved, seconds)
@@ -201,7 +214,8 @@ def scenario_check(client, case, seconds):
             if issued == applied:
                 raise EvidenceGap('F14 command and scenario application have the same timestamp; order is unknown')
             observed['timeout_evidence'] = check_late_reconciliation(
-                client.kind, events, issued, command_id, observed.get('unknown_command_id'), success_seen_at)
+                client.kind, events, issued, command_id, observed.get('unknown_command_id'),
+                unknown_updated_at, success_seen_at)
     if case in ('F04', 'F05'):
         require(any(r['type'] == 'ALARM' for r in events), 'No blocked alarm')
     if case == 'F01':

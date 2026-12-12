@@ -193,6 +193,7 @@ class ScenarioOracleTest(unittest.TestCase):
 
         class ScenarioAPI(MockAPI):
             hide_telemetry = False
+            first_unknown = None
 
             def write(self, path, body):
                 scenario = body.get('scenario')
@@ -211,6 +212,10 @@ class ScenarioOracleTest(unittest.TestCase):
                     actions = self.timeline.actions
                     if len(actions) == 2 and actions[0][2] == 'UNKNOWN':
                         actions[1] = (actions[0][0] + 9, 'ack', 'SUCCESS')
+                if path == '/api/status' and mode == 'sampled-stale' and result['control_status'] == 'UNKNOWN':
+                    if self.first_unknown is None:
+                        self.first_unknown = dict(result)
+                    return dict(self.first_unknown)
                 if path == '/api/status' and mode == 'failback' and self.timeline.scenario == 'RECOVERY':
                     result.update(active_path='A', control_status='IDLE', last_command_id=None)
                 if path == '/api/status' and self.hide_telemetry:
@@ -228,6 +233,15 @@ class ScenarioOracleTest(unittest.TestCase):
                     else:
                         result['items'][-1]['timestamp'], timeout['timestamp'] = timeout['timestamp'], result['items'][-1]['timestamp']
                         result['items'].sort(key=lambda item: (item['timestamp'], item['event_id']))
+                if path == '/api/events' and mode in ('sampled-contradiction', 'sampled-stale', 'sampled-tie'):
+                    # Keep the ordinary status timeline, but project an earlier retained SUCCESS.
+                    items = result['items'] = [dict(item) for item in result['items']]
+                    command = next(item for item in items if item['type'] == 'COMMAND')
+                    success = next(item for item in items if item['message'].startswith('SUCCESS:'))
+                    offset = 6000 if mode == 'sampled-tie' else 5010
+                    at = instant(command['timestamp']) + timedelta(milliseconds=offset)
+                    success['timestamp'] = at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                    items.sort(key=lambda item: (item['timestamp'], item['event_id']))
                 if path == '/api/events' and mode in ('rapid-failed', 'rapid-renewed-timeout', 'rapid-tied',
                                                        'rapid-repeated', 'rapid-unrelated', 'rapid-ordinary-success'):
                     items = result['items'] = [dict(item) for item in result['items']]
@@ -308,6 +322,23 @@ class ScenarioOracleTest(unittest.TestCase):
                 self.assertEqual(row['result'], expected, row)
                 if reason:
                     self.assertIn(reason, row['reason'])
+
+    def test_f14_reconciles_sampled_unknown_with_retained_success(self):
+        for mode, expected, reason in (
+            ('valid', 'MOCK_PASS', None),
+            ('rapid', 'MOCK_PASS', None),
+            ('sampled-stale', 'MOCK_PASS', None),
+            ('sampled-contradiction', 'FAIL', 'UNKNOWN snapshot was updated after retained late SUCCESS'),
+            ('sampled-tie', 'PARTIAL', 'UNKNOWN snapshot and retained late SUCCESS share a timestamp'),
+        ):
+            with self.subTest(mode=mode):
+                row = self.controlled_case('F14', mode)
+                self.assertEqual(row['result'], expected, row)
+                if reason:
+                    self.assertIn(reason, row['reason'])
+                else:
+                    self.assertEqual(row['observation']['timeout_evidence'], 'mock_event_history')
+                    self.assertEqual('unknown_command_id' in row['observation'], mode != 'rapid')
 
     def exercise(self, case, substitute=None):
         class ScenarioAPI(MockAPI):
