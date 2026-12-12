@@ -16,6 +16,7 @@
 | 本機設定範例 | [settings.example.json](../../config/settings.example.json)；實際環境由 A 驗證 |
 | 部署邊界、秘密與角色 | [安全與本機設定](security-config.md) |
 | Lab 版本、已觀測行為與整合門檻 | [OM2M preflight](platform-preflight.md) |
+| Dashboard development, integration CLI and comparative tools | [Contributor C guide](contributor-c.md) |
 
 `status.active_path` 來自設備狀態；`latest_telemetry.active_path` 可能是在切換前取樣，不可用來判定命令成功。量測 JSONL 的資料格式見 [measurement schema](contracts/schemas/measurement.schema.json)。共用契約變更應同步更新規格、schemas、fixtures 與使用端測試。
 
