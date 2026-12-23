@@ -1,0 +1,245 @@
+[
+    {
+        "id": "tab_controller",
+        "type": "tab",
+        "label": "Controller AE",
+        "disabled": false,
+        "info": "All logic lives in controller/lib (unit-tested). This flow only routes HTTP to createApi().handle()."
+    },
+    {
+        "id": "in_0",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "GET /healthz",
+        "url": "/healthz",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 60,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_1",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "GET /api/status",
+        "url": "/api/status",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 110,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_2",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "GET /api/telemetry",
+        "url": "/api/telemetry",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 160,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_3",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "GET /api/events",
+        "url": "/api/events",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 210,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_4",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /api/test/reset",
+        "url": "/api/test/reset",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 260,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_5",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /api/test/scenario",
+        "url": "/api/test/scenario",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 310,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_6",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /internal/run/start",
+        "url": "/internal/run/start",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 360,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_7",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /internal/run/pause",
+        "url": "/internal/run/pause",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 410,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_8",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /notify/telemetry",
+        "url": "/notify/telemetry",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 460,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "in_9",
+        "type": "http in",
+        "z": "tab_controller",
+        "name": "POST /notify/ack",
+        "url": "/notify/ack",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 510,
+        "wires": [
+            [
+                "fn_api"
+            ]
+        ]
+    },
+    {
+        "id": "fn_api",
+        "type": "function",
+        "z": "tab_controller",
+        "name": "controller API",
+        "func": "const api = global.get('controllerApi');\nconst req = msg.req;\nconst q = req.originalUrl.indexOf('?');\napi.handle({\n    method: req.method,\n    path: req.path,\n    query: q >= 0 ? req.originalUrl.slice(q + 1) : '',\n    headers: req.headers,\n    body: req.method === 'POST' ? msg.payload : undefined,\n    receivedAtMs: Date.now(),\n}).then((r) => {\n    msg.statusCode = r.status;\n    msg.headers = r.body === null ? {} : { 'Content-Type': 'application/json' };\n    msg.payload = r.body === null ? '' : JSON.stringify(r.body);\n    node.send(msg);\n});\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 480,
+        "y": 280,
+        "wires": [
+            [
+                "out_resp"
+            ]
+        ]
+    },
+    {
+        "id": "out_resp",
+        "type": "http response",
+        "z": "tab_controller",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 680,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "inj_ready",
+        "type": "inject",
+        "z": "tab_controller",
+        "name": "on deploy",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.1",
+        "topic": "",
+        "x": 170,
+        "y": 600,
+        "wires": [
+            [
+                "fn_ready"
+            ]
+        ]
+    },
+    {
+        "id": "fn_ready",
+        "type": "function",
+        "z": "tab_controller",
+        "name": "callback_ready = true",
+        "func": "global.get('controllerCore').callbackReady = true;\nnode.status({ fill: 'green', shape: 'dot', text: 'callbacks ready' });\nreturn null;",
+        "outputs": 0,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 400,
+        "y": 600,
+        "wires": []
+    }
+]
