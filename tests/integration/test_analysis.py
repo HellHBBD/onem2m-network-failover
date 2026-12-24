@@ -1,5 +1,6 @@
 """Deterministic tests; all measurements and reports are temporary fixtures."""
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -15,7 +16,6 @@ from experiment import plan
 
 
 DEVICE_STAGES = {"FAULT_INJECTED", "TELEMETRY_SENT", "COMMAND_EXECUTED"}
-NS = 1_000_000
 
 
 class AnalysisTest(unittest.TestCase):
@@ -37,31 +37,34 @@ class AnalysisTest(unittest.TestCase):
         trial = {"trial_id": name, "pair_id": pair, "order": index + 1, "condition": condition,
                  "run_id": f"run-{name}", "admitted_at_ms": start, "window_end_ms": start + 60_000,
                  "scenario": "PERSISTENT", "seed": seed,
-                 "runner_observations": {"status": "SUCCESS", "elapsed_ms": 5}}
+                 "runner_observations": {"status": "SUCCESS", "elapsed_ms": 5},
+                 "controller_events": {"requested_at_ms": start + 60_000, "run_id": f"run-{name}", "items": []}}
         self.manifest["trials"].append(trial)
         self.aux["runs"][trial["run_id"]] = {
-            "first_affected_event_id": "affected", "clock": {"device": True, "controller": True, "cross_process": True},
-            "controller": {"complete": True, "transitions": []},
-        }
+            "clock": {"device": True, "controller": True, "cross_process": True}}
         return trial
 
-    def row(self, trial, stage, offset, event=None, command=None, outcome="OK"):
+    def row(self, trial, stage, offset, event=None, command=None, outcome="OK", ack=True):
         source = "device" if stage in DEVICE_STAGES else "controller"
         row = dict(run_id=trial["run_id"], event_id=event, command_id=command, source=source,
                    stage=stage, timestamp_ms=trial["admitted_at_ms"] + offset, outcome=outcome)
         self.rows[source].append(row)
+        if ack and stage.startswith("CONTROL_"):
+            self.ack(trial, offset, command)
         return row
 
-    def transition(self, trial, kind, offset, elapsed_ns):
-        self.aux["runs"][trial["run_id"]]["controller"]["transitions"].append({
-            "command_id": "cmd", "event_id": "trigger", "kind": kind,
-            "timestamp_ms": trial["admitted_at_ms"] + offset, "elapsed_ns": elapsed_ns,
-        })
+    def ack(self, trial, offset, command="cmd", kind="ACK"):
+        """Project one synthetic §9 transition; the contract leaves its message text open."""
+        items = trial["controller_events"]["items"]
+        at = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=trial["admitted_at_ms"] + offset)
+        items.append({"run_id": trial["run_id"], "event_id": f"synthetic-{len(items):03}", "type": kind,
+                      "timestamp": at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                      "message": "Synthetic result transition", "command_id": command})
 
     def command(self, trial, wall_elapsed=500, confirmation=True, causal=True):
         if causal and not any(row.get('run_id') == trial['run_id'] for row in self.rows['device']
                               if isinstance(row, dict)):
-            self.row(trial, 'FAULT_INJECTED', 100)
+            self.row(trial, 'FAULT_INJECTED', 100, 'affected')
             self.row(trial, 'TELEMETRY_SENT', 120, 'affected')
             self.row(trial, 'TELEMETRY_SENT', 2200, 'trigger')
             self.row(trial, 'FAULT_DETECTED', 2900, 'trigger')
@@ -88,7 +91,6 @@ class AnalysisTest(unittest.TestCase):
     def test_cli_writes_reproducible_synthetic_artifacts(self):
         t = self.trial("t<1>", "notification")
         self.command(t)
-        self.transition(t, "confirmed", 3500, 500 * NS)
         self.write_inputs()
         cmd = [sys.executable, "-B", str(Path(__file__).with_name("analysis.py")),
                "--dataset", str(self.dataset), "--device", str(self.device), "--controller", str(self.controller),
@@ -107,39 +109,181 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(svg.find("{*}title").text, "SYNTHETIC comparison: fixture & report")
         self.assertEqual(self.read("aggregate.json")["acceptance"]["E01"]["status"], "SYNTHETIC_ONLY")
 
-    def test_outcomes_deadline_revocation_and_incomplete_monotonic_evidence(self):
-        fixtures = [self.trial(str(i), "notification") for i in range(9)]
-        boundary, late, revoked, after_window, absent, timed, failed, partial, mismatched = fixtures
-        for t in (boundary, late, revoked, after_window, absent, partial, mismatched):
-            self.command(t, wall_elapsed=6200 if t is boundary else 500)
-        self.transition(boundary, "confirmed", 9200, 5000 * NS)
-        self.transition(late, "confirmed", 3500, 5000 * NS + 1)
-        for t in (revoked, after_window, partial, mismatched):
-            self.transition(t, "confirmed", 3500, 500 * NS)
-        self.transition(revoked, "revoked", 59_999, 56_999 * NS)
-        self.transition(after_window, "revoked", 60_000, 57_000 * NS)
-        self.aux["runs"][partial["run_id"]]["controller"]["complete"] = False
-        self.row(mismatched, "CONTROL_TIMEOUT", 8100, "different-trigger", "cmd", "TIMEOUT")
-        for t in (timed, failed):
+    def test_outcomes_timeout_revocation_and_window(self):
+        fixtures = [self.trial(str(i), "notification") for i in range(8)]
+        timely, late, revoked, late_revoked, after_window, timed, failed, no_command = fixtures
+        for t in (timely, revoked, after_window):
+            self.command(t)
+        for t in (late, late_revoked, timed, failed):
             self.command(t, confirmation=False)
             self.row(t, "CONTROL_TIMEOUT", 8001, "trigger", "cmd", "TIMEOUT")
+        for t in (late, late_revoked):
+            self.row(t, "CONTROL_CONFIRMED", 8001, "trigger", "cmd")  # Same ms as the timeout, as on real hosts.
         self.row(failed, "CONTROL_FAILED", 8500, "trigger", "cmd", "FAILED")
+        self.ack(revoked, 59_999)
+        self.ack(late_revoked, 9000)
+        self.ack(after_window, 60_000)
         records, summary = self.result()
         self.assertEqual([r["outcome"] for r in records], [
-            "timely_success", "late_success", "other_unresolved", "timely_success", "other_unresolved",
-            "unresolved_after_timeout", "confirmed_failure", "other_unresolved", "unresolved_after_timeout",
+            "timely_success", "late_success", "other_unresolved", "unresolved_after_timeout", "timely_success",
+            "unresolved_after_timeout", "confirmed_failure", "other_unresolved",
         ])
-        self.assertTrue(records[2]["revoked"])
+        self.assertEqual([r["revoked"] for r in records], [r in (revoked, late_revoked) for r in fixtures])
         self.assertEqual(records[2]["metrics"]["confirmation_ms"]["value"], 500)
-        self.assertIn("missing Controller monotonic", records[4]["outcome_reason"])
+        self.assertEqual(records[7]["outcome_reason"], "no command evidence")
         self.assertEqual(summary["conditions"]["notification"]["timeouts"], 4)
-        self.assertEqual(summary["conditions"]["notification"]["timely_success_rate"], 2 / 9)
+        self.assertEqual(summary["conditions"]["notification"]["revoked"], 2)
+        self.assertEqual(summary["conditions"]["notification"]["timely_success_rate"], 2 / 8)
+
+    def test_timeliness_uses_contract_timestamps_and_timeout_records(self):
+        """Synthetic §7/§9 boundary records; no hand-written decision evidence is supplied."""
+        cases = (
+            ("exactly-5s", 5000, None, "timely_success", "within 5000 ms"),
+            ("just-over-without-timeout", 5001, None, "other_unresolved", "evidence inconsistency"),
+            ("far-over-without-timeout", 9000, None, "other_unresolved", "evidence inconsistency"),
+            ("late-after-timeout", 5010, 5001, "late_success", "after CONTROL_TIMEOUT"),
+            # A stepped wall clock must not turn a recorded timeout into a timely result (§7).
+            ("timeout-with-short-latency", 4000, 3900, "late_success", "after CONTROL_TIMEOUT"),
+            ("timeout-after-confirmation", 4000, 5001, "unresolved_after_timeout", "contradictory"),
+        )
+        for name, latency, timeout, *_ in cases:
+            trial = self.trial(name, "notification")
+            self.command(trial, wall_elapsed=latency)
+            if timeout is not None:
+                self.row(trial, "CONTROL_TIMEOUT", 3000 + timeout, "trigger", "cmd", "TIMEOUT")
+        records, summary = self.result()
+        for record, (name, latency, timeout, outcome, reason) in zip(records, cases):
+            with self.subTest(case=name):
+                self.assertEqual(record["outcome"], outcome)
+                self.assertIn(reason, record["outcome_reason"])
+                self.assertEqual(record["timeout"], timeout is not None)
+                self.assertEqual(record["metrics"]["timely_confirmation_ms"]["value"],
+                                 latency if outcome == "timely_success" else None)
+        self.assertEqual(summary["conditions"]["notification"]["admitted"], len(cases))
+
+    def test_uncomputable_latency_is_invalid_timing(self):
+        for name in ("missing-t2", "conflicting-t2", "negative", "clock-invalid", "clock-unknown"):
+            trial = self.trial(name, "notification")
+            self.command(trial, wall_elapsed=-100 if name == "negative" else 500)
+            clock = self.aux["runs"][trial["run_id"]]["clock"]
+            if name == "missing-t2":
+                self.rows["controller"] = [r for r in self.rows["controller"] if r["stage"] != "COMMAND_SENT"]
+            elif name == "conflicting-t2":
+                self.row(trial, "COMMAND_SENT", 3010, "trigger", "cmd")
+            elif name == "clock-invalid":
+                clock["controller"] = False
+            elif name == "clock-unknown":
+                del clock["controller"]
+        for record in self.result()[0]:
+            with self.subTest(case=record["trial_id"]):
+                self.assertEqual(record["outcome"], "other_unresolved")
+                self.assertIn("invalid timing", record["outcome_reason"])
+                self.assertIsNone(record["metrics"]["timely_confirmation_ms"]["value"])
+
+    def test_timeliness_never_joins_other_runs_or_commands(self):
+        names = ("other-run-timeout", "other-command-timeout", "other-command-sent", "other-command-event",
+                 "other-run-confirmation")
+        for name in names:
+            trial = self.trial(name, "notification")
+            self.command(trial, confirmation=name != "other-run-confirmation")
+            other = {**trial, "run_id": "unrelated-run"}
+            if name == "other-run-timeout":
+                self.row(other, "CONTROL_TIMEOUT", 3400, "trigger", "cmd", "TIMEOUT", ack=False)
+            elif name == "other-command-timeout":
+                self.row(trial, "CONTROL_TIMEOUT", 3400, "trigger", "other", "TIMEOUT")
+            elif name == "other-command-sent":
+                self.rows["controller"][-2]["command_id"] = "other"
+            elif name == "other-command-event":
+                self.ack(trial, 3600, "other")
+            else:
+                self.row(other, "CONTROL_CONFIRMED", 3500, "trigger", "cmd", ack=False)
+        records, _ = self.result()
+        self.assertEqual({r["trial_id"]: r["outcome"] for r in records}, {
+            "other-run-timeout": "timely_success", "other-command-timeout": "unresolved_after_timeout",
+            "other-command-sent": "other_unresolved", "other-command-event": "other_unresolved",
+            "other-run-confirmation": "other_unresolved"})
+        self.assertFalse(records[0]["timeout"])
+
+    def test_first_affected_event_comes_from_fault_injected(self):
+        cases = (("recorded", "affected", None, 80), ("fallback", None, "affected", 80),
+                 ("agreeing", "affected", "affected", 80), ("disagreeing", "affected", "trigger", None),
+                 ("absent", None, None, None))
+        for name, recorded, supplied, _ in cases:
+            trial = self.trial(name, "notification")
+            self.command(trial)
+            fault = next(r for r in self.rows["device"] if (r["run_id"], r["stage"]) == (trial["run_id"], "FAULT_INJECTED"))
+            fault["event_id"] = recorded
+            self.row(trial, "TELEMETRY_ACQUIRED", 200, "affected")
+            if supplied:
+                self.aux["runs"][trial["run_id"]]["first_affected_event_id"] = supplied
+        for record, (name, *_, value) in zip(self.result()[0], cases):
+            with self.subTest(case=name):
+                self.assertEqual(record["metrics"]["acquisition_ms"]["value"], value)
+                self.assertEqual(record["first_affected_event_id"], "affected" if value else None)
+                if name in ("disagreeing", "absent"):
+                    self.assertIn("conflicting" if name == "disagreeing" else "missing Device",
+                                  record["metrics"]["acquisition_ms"]["reason"])
+
+    def test_revocations_come_from_projected_result_transitions(self):
+        names = ("complete", "revoked", "other-event-type", "missing", "early", "truncated", "other-run",
+                 "omitted", "unmeasured")
+        for name in names:
+            trial = self.trial(name, "notification")
+            self.command(trial)
+            events = trial["controller_events"]
+            if name == "revoked":
+                self.ack(trial, 20_000)
+            elif name == "other-event-type":
+                self.ack(trial, 20_000, kind="SYSTEM")
+            elif name == "missing":
+                del trial["controller_events"]
+            elif name == "early":
+                events["requested_at_ms"] -= 1
+            elif name == "truncated":
+                for _ in range(199):
+                    self.ack(trial, 4000, None, "SYSTEM")
+            elif name == "other-run":
+                events["run_id"] = "unrelated-run"
+            elif name == "omitted":
+                events["items"].clear()
+            elif name == "unmeasured":
+                self.ack(trial, 3400)  # Before the result, so it cannot be its revocation.
+        records, summary = self.result()
+        for record in records:
+            name = record["trial_id"]
+            with self.subTest(case=name):
+                self.assertEqual(record["outcome"], "timely_success" if name in ("complete", "other-event-type")
+                                 else "other_unresolved")
+                self.assertEqual(record["revoked"], name == "revoked")
+                if name in ("missing", "early", "truncated", "other-run", "omitted"):
+                    self.assertIn("revocation coverage incomplete", record["outcome_reason"])
+        self.assertEqual(summary["conditions"]["notification"]["revoked"], 1)
+
+    def test_hand_written_decisions_and_malformed_events_are_rejected(self):
+        trial = self.trial("t", "notification")
+        self.command(trial)
+        run = self.aux["runs"][trial["run_id"]]
+        run["controller"] = {"complete": True, "transitions": []}
+        with self.assertRaisesRegex(ValueError, "Controller measurements"):
+            self.result()
+        del run["controller"]
+        trial["controller_events"]["items"][0]["type"] = "REVOKED"
+        with self.assertRaisesRegex(ValueError, "controller_events"):
+            self.result()
+
+    def test_missing_http_evidence_stays_null(self):
+        self.command(self.trial("t", "notification"))
+        (record,), summary = self.result()
+        self.assertEqual(record["outcome"], "timely_success")
+        self.assertIsNone(record["http"]["count"])
+        self.assertIsNone(record["http"]["observed_lower_bound"])
+        self.assertEqual(summary["conditions"]["notification"]["metrics"]["http_count"]["n"], 0)
 
     def test_measurements_match_first_event_and_trigger_and_preserve_bad_data(self):
         p = self.trial("p", "polling")
         n = self.trial("n", "notification")
         for t in (p, n):
-            self.row(t, "FAULT_INJECTED", 100)
+            self.row(t, "FAULT_INJECTED", 100, "affected")
             self.row(t, "FAULT_DETECTED", 50, "before-fault")
             self.row(t, "FAULT_DETECTED", 2900, "trigger")
             sent = self.row(t, "TELEMETRY_SENT", 120, "affected")
@@ -149,7 +293,6 @@ class AnalysisTest(unittest.TestCase):
             self.row(t, "TELEMETRY_RECEIVED", 160, "affected")
             self.command(t)
             self.row(t, "COMMAND_EXECUTED", 3300, "trigger", "cmd")
-            self.transition(t, "confirmed", 3500, 500 * NS)
         self.row(n, "TELEMETRY_ACQUIRED", 200, "affected")
         self.row(p, "TELEMETRY_ACQUIRED", 60_000, "affected")
         self.row(p, "TELEMETRY_ACQUIRED", 300, "affected", outcome="FAILED")
@@ -182,13 +325,13 @@ class AnalysisTest(unittest.TestCase):
         self.command(n)
         records, _ = self.result(include_evidence=False)
         self.assertEqual(records[0]["outcome"], "other_unresolved")
-        self.assertIn("missing Device", records[0]["metrics"]["acquisition_ms"]["reason"])
+        self.assertIn("clock unknown: device", records[0]["metrics"]["acquisition_ms"]["reason"])
         self.assertIn("clock unknown: controller", records[0]["metrics"]["confirmation_ms"]["reason"])
-        self.transition(n, "confirmed", 3500, 500 * NS)
         self.aux["runs"][n["run_id"]]["clock"]["controller"] = False
         self.aux['runs'][n['run_id']]['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
         records, summary = self.result()
-        self.assertEqual(records[0]["outcome"], "timely_success")
+        self.assertEqual(records[0]["outcome"], "other_unresolved")
+        self.assertIn("invalid timing: clock invalid: controller", records[0]["outcome_reason"])
         self.assertIn("negative elapsed time", records[0]["metrics"]["acquisition_ms"]["reason"])
         self.assertEqual(summary["acceptance"]["E02"]["computed_status"], "NOT_EVALUABLE")
 
@@ -199,7 +342,6 @@ class AnalysisTest(unittest.TestCase):
         self.row(trial, 'TELEMETRY_ACQUIRED', 200, 'affected')
         self.command(trial)
         self.row(trial, 'CONTROL_CONFIRMED', 3400, 'trigger', 'cmd')
-        self.transition(trial, 'confirmed', 3500, 500 * NS)
         records, _ = self.result()
         record = records[0]
         self.assertEqual(record['outcome'], 'other_unresolved')
@@ -251,18 +393,17 @@ class AnalysisTest(unittest.TestCase):
             for mode in (("polling", "notification") if i % 2 == 0 else ("notification", "polling")):
                 t = self.trial(f"{mode}-{i}", mode, pair=f"pair-{i}", seed=i)
                 if mode == "notification" and i < 19:
-                    self.command(t, wall_elapsed=1000 + 100 * i, confirmation=i != 0)
-                    self.transition(t, "confirmed", 4000 + 100 * i, (1000 + 100 * i) * NS)
+                    self.command(t, wall_elapsed=1000 + 100 * i)
         self.manifest['schedule'] = [{key: t[key] for key in ('trial_id', 'pair_id', 'order', 'condition',
                                                              'scenario', 'seed')} for t in self.manifest['trials']]
         _, summary = self.result()
         self.assertEqual(summary["conditions"]["notification"]["outcomes"]["timely_success"], 19)
         self.assertEqual(summary["acceptance"]["E01"]["computed_status"], "TARGET_MET")
-        self.assertEqual(summary["acceptance"]["E02"]["computed_status"], "PARTIAL")
+        self.assertEqual(summary["acceptance"]["E02"]["computed_status"], "TARGET_MET")
         self.assertEqual(summary["acceptance"]["E04"]["computed_status"], "MANIFEST_CHECKS_MET")
         self.assertEqual(summary["first_condition_counts"], {"notification": 10, "polling": 10})
         e02 = summary["conditions"]["notification"]["metrics"]["timely_confirmation_ms"]
-        self.assertEqual((e02["n"], e02["eligible"], e02["p95"]), (18, 19, 2800))
+        self.assertEqual((e02["n"], e02["eligible"], e02["p95"]), (19, 19, 2800))
         self.assertEqual(stats(range(1, 21), 20)["p95"], 19)
         self.assertAlmostEqual(stats([1, 3], 3)["sample_stdev"], 2 ** 0.5)
         self.assertIsNone(stats([1], 1)["sample_stdev"])
@@ -272,7 +413,6 @@ class AnalysisTest(unittest.TestCase):
             trial = self.trial(str(i), 'notification', pair=str(i))
             self.row(trial, 'FAULT_INJECTED', 4000)
             self.command(trial, causal=False)
-            self.transition(trial, 'confirmed', 3500, 500 * NS)
         trials, result = self.result()
         self.assertTrue(all(t['fault_attribution']['status'] == 'invalid' for t in trials))
         self.assertTrue(all(t['timestamps_ms']['t4'] and t['metrics']['confirmation_ms']['value'] is None
@@ -285,7 +425,6 @@ class AnalysisTest(unittest.TestCase):
     def test_failed_execution_conflicts_with_same_command_success(self):
         trial = self.trial('conflicting-execution', 'notification')
         self.command(trial)
-        self.transition(trial, 'confirmed', 3500, 500 * NS)
         self.row(trial, 'COMMAND_EXECUTED', 3250, 'trigger', 'cmd', 'FAILED')
         (row,), _ = self.result()
         self.assertEqual(row['outcome'], 'other_unresolved')
@@ -304,8 +443,6 @@ class AnalysisTest(unittest.TestCase):
         self.aux['runs'][wrong['run_id']]['fault_attribution'] = {'command_id': 'another', 'event_id': 'trigger'}
         self.command(incomparable)
         self.aux['runs'][incomparable['run_id']]['clock']['cross_process'] = False
-        for trial in (missing, wrong, incomparable):
-            self.transition(trial, 'confirmed', 3500, 500 * NS)
         trials, result = self.result()
         self.assertEqual([t['fault_attribution']['status'] for t in trials], ['missing'] * 3)
         self.assertEqual(result['conditions']['notification']['admitted'], 3)
@@ -328,17 +465,16 @@ class AnalysisTest(unittest.TestCase):
             late = name == 'late'
             self.command(trial, wall_elapsed=5001 if late else 5000)
             self.rows['controller'][-3]['timestamp_ms'] = trial['admitted_at_ms'] + detect
-            self.transition(trial, 'confirmed', 8001 if late else 8000, 5000 * NS + late)
+            if late:
+                self.row(trial, 'CONTROL_TIMEOUT', 8001, 'trigger', 'cmd', 'TIMEOUT')
             evidence = self.aux['runs'][trial['run_id']]
             evidence['clock']['cross_process'] = comparable
-            if name in ('explicit-incomparable', 'missing-incomparable'):
-                evidence['clock']['controller'] = False
             if explicit:
                 evidence['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
             if name == 'explicit-failed':
                 self.row(trial, 'COMMAND_EXECUTED', 3100, 'trigger', 'cmd', 'FAILED')
             if name == 'explicit-revoked':
-                self.transition(trial, 'revoked', 9000, 6000 * NS)
+                self.ack(trial, 9000)
         rows, summary = self.result()
         self.assertEqual(summary['conditions']['notification']['admitted'], len(cases))
         self.assertEqual(len(rows), len(cases))
@@ -346,7 +482,7 @@ class AnalysisTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual((row['trial_id'], row['outcome']), (name, outcome))
         self.assertEqual(rows[0]['metrics']['timely_confirmation_ms']['value'], 5000)
-        self.assertIsNone(rows[5]['metrics']['timely_confirmation_ms']['value'])
+        self.assertEqual(rows[5]['metrics']['timely_confirmation_ms']['value'], 5000)
         self.assertTrue(rows[-1]['revoked'])
 
     def test_twenty_contradictory_explicit_traces_do_not_qualify(self):
@@ -357,7 +493,6 @@ class AnalysisTest(unittest.TestCase):
             if slot['condition'] == 'notification':
                 self.command(trial)
                 self.rows['controller'][-3]['timestamp_ms'] = trial['admitted_at_ms'] + 1000
-                self.transition(trial, 'confirmed', 3500, 500 * NS)
                 self.aux['runs'][trial['run_id']]['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
         rows, summary = self.result()
         self.assertEqual([r['trial_id'] for r in rows], [s['trial_id'] for s in schedule])
@@ -378,7 +513,6 @@ class AnalysisTest(unittest.TestCase):
             self.command(trial)
             self.row(trial, 'TELEMETRY_ACQUIRED', acquired, 'trigger')
             self.row(trial, 'COMMAND_EXECUTED', executed, 'trigger', 'cmd')
-            self.transition(trial, 'confirmed', 3500, 500 * NS)
             evidence = self.aux['runs'][trial['run_id']]
             evidence['clock']['cross_process'] = clocks
             if trace:
@@ -417,7 +551,6 @@ class AnalysisTest(unittest.TestCase):
                 self.row(trial, 'COMMAND_SENT', offset, 'trigger', 'cmd')
             for offset in unrelated:
                 self.row(trial, 'TELEMETRY_ACQUIRED', offset, 'unrelated')
-            self.transition(trial, 'confirmed', 3500, 500 * NS)
             evidence = self.aux['runs'][trial['run_id']]
             evidence['clock']['cross_process'] = comparable
             if trace:
@@ -429,7 +562,9 @@ class AnalysisTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(row['outcome'], 'timely_success' if valid else 'other_unresolved')
                 self.assertEqual(row['metrics']['timely_confirmation_ms']['value'], 500 if valid else None)
-                if not valid:
+                if name.startswith('issuance'):  # Conflicting t2 already leaves the latency uncomputable.
+                    self.assertIn('invalid timing', row['outcome_reason'])
+                elif not valid:
                     self.assertEqual(row['fault_attribution']['status'], 'invalid')
 
     def test_e01_cannot_improve_when_causal_conflicts_are_added(self):
@@ -441,7 +576,6 @@ class AnalysisTest(unittest.TestCase):
             if slot['condition'] == 'notification':
                 notification.append(trial)
                 self.command(trial)
-                self.transition(trial, 'confirmed', 3500, 500 * NS)
         for trial in notification[:2]:
             self.row(trial, 'TELEMETRY_ACQUIRED', 4100, 'trigger')
 
@@ -471,15 +605,15 @@ class AnalysisTest(unittest.TestCase):
             if slot['condition'] != 'notification':
                 continue
             latency = 3500 if i == 38 else 2800
-            self.command(trial, wall_elapsed=500 if i == 1 else latency)
-            self.transition(trial, 'confirmed', 7800 if i == 1 else 3000 + latency,
-                            (4800 if i == 1 else latency - 1) * NS)
+            self.command(trial, wall_elapsed=latency)
+            if i == 1:
+                self.row(trial, 'CONTROL_CONFIRMED', 7800, 'trigger', 'cmd', ack=False)  # Conflicting copy.
         self.manifest['schedule'] = plan('confirmation', 'mock')['schedule']
         rows, summary = self.result()
-        self.assertEqual(rows[1]['outcome'], 'timely_success')
-        self.assertIn('same first confirmation', rows[1]['metrics']['confirmation_ms']['reason'] or '')
+        self.assertEqual(rows[1]['outcome'], 'other_unresolved')
+        self.assertIsNone(rows[1]['metrics']['confirmation_ms']['value'])
         stats = summary['conditions']['notification']['metrics']['timely_confirmation_ms']
-        self.assertEqual((stats['n'], stats['eligible'], stats['p95']), (19, 20, 3500))
+        self.assertEqual((stats['n'], stats['eligible'], stats['p95']), (19, 19, 3500))
         self.assertEqual(summary['acceptance']['E01']['computed_status'], 'TARGET_MET')
         self.assertNotEqual(summary['acceptance']['E02']['computed_status'], 'TARGET_MET')
 
@@ -500,10 +634,14 @@ class AnalysisTest(unittest.TestCase):
             self.command(trial, confirmation=decision == 'confirmed')
             if execution:
                 self.row(trial, 'COMMAND_EXECUTED', 3300, 'trigger', 'cmd', execution)
-            self.transition(trial, decision, at, (at - 3000) * NS)
-            self.aux['runs'][trial['run_id']]['controller']['complete'] = complete
+            if at > 8000:
+                self.row(trial, 'CONTROL_TIMEOUT', 8001, 'trigger', 'cmd', 'TIMEOUT')
+            if decision == 'failed':
+                self.row(trial, 'CONTROL_FAILED', at, 'trigger', 'cmd', 'FAILED')
             if revoked:
-                self.transition(trial, 'revoked', 59000, 56000 * NS)
+                self.ack(trial, 59000)
+            if not complete:
+                del trial['controller_events']
         rows, _ = self.result()
         self.assertEqual([(r['trial_id'], r['outcome']) for r in rows], [(c[0], c[-1]) for c in cases])
 

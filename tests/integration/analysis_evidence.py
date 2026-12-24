@@ -3,8 +3,10 @@
 Pass one JSON object with optional ``runs`` (keyed by Run ID) and
 ``http_attempts`` (a list). For each run, all of these entries are optional:
 
-* ``first_affected_event_id``: Device-identified first affected Event ID,
-  including if its POST failed. Do not derive it from Controller observations.
+* ``first_affected_event_id``: fallback for a Device ``FAULT_INJECTED`` record
+  whose ``event_id`` is null; otherwise the analysis reads that record. Supply
+  the Device-identified first affected Event ID, including if its POST failed.
+  Do not derive it from Controller observations. A disagreement is reported.
 * ``clock``: booleans ``device`` and ``controller`` for within-process wall
   timestamps; ``cross_process`` additionally attests comparability. Omit an
   unknown flag; use false for a known-invalid clock.
@@ -12,17 +14,13 @@ Pass one JSON object with optional ``runs`` (keyed by Run ID) and
   an independently correlated trace linking this Run's actual scripted fault
   to the triggering observation and command. Use when wall clocks cannot
   establish that link; matching IDs alone do not justify this attestation.
-* ``controller``: ``complete`` (boolean) attests coverage of §9 decisions and
-  conflicts/revocations through the trial window; ``transitions`` is a list
-  of ``{command_id, event_id, kind, timestamp_ms, elapsed_ns}`` objects.
-  ``event_id`` is the trigger; ``kind`` is confirmed/failed/timeout/revoked.
-  ``elapsed_ns`` is measured from Controller monotonic t2, never inferred
-  from wall time. ``timestamp_ms`` places the transition on the trial-window
-  time axis only. Include a transition only if placement on that axis is
-  reliable; set complete=false if uncertain placement leaves a coverage gap.
 * ``http_coverage``: runner/device/controller/cse mapped to sender_complete,
   partial, receiver_only, or missing. Complete attests logging of all in-scope
   outbound attempts by the actor, including retries and attempts with no reply.
+
+§9 decisions are not supplied here: they come from the Controller measurement
+log, and conflicts/revocations from the ``/api/events`` response the runner saves
+in each dataset trial as ``controller_events`` (see ``control_events`` below).
 
 An HTTP attempt record has ``attempt_id``, ``run_id`` (null if unattributed),
 ``started_at_ms``, ``sender``, ``receiver``, ``observation`` (sender/receiver),
@@ -34,6 +32,7 @@ the output retains raw records, including rejected measurement lines.
 """
 
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 
 
 ACTORS = {"runner", "device", "controller", "cse"}
@@ -43,7 +42,8 @@ HTTP_CLASSES = {
     "fault_injection", "peer_readiness", "audit_alarm", "other",
 }
 SCOPES = {"trial", "reset", "startup", "subscription", "dashboard", "pre_admission_probe"}
-TRANSITIONS = {"confirmed", "failed", "timeout", "revoked"}
+EVENTS_CAP = 200  # /api/events maximum; a full page may have dropped older rows.
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def require(ok, where):
@@ -87,15 +87,8 @@ def normalize(data):
             trace = run['fault_attribution']
             require(isinstance(trace, dict) and all(text(trace.get(k)) for k in ('command_id', 'event_id')),
                     f'{where}.fault_attribution')
-        if "controller" in run:
-            control = run["controller"]
-            require(isinstance(control, dict) and type(control.get("complete")) is bool
-                    and isinstance(control.get("transitions"), list), f"{where}.controller")
-            for index, row in enumerate(control["transitions"]):
-                require(isinstance(row, dict) and text(row.get("command_id"))
-                        and text(row.get("event_id")) and integer(row.get("timestamp_ms"))
-                        and integer(row.get("elapsed_ns")) and choice(row.get("kind"), TRANSITIONS),
-                        f"{where}.controller.transitions[{index}]")
+        require("controller" not in run, f"{where}.controller: decisions are read from Controller "
+                "measurements and the dataset's controller_events, not from this file")
         if "http_coverage" in run:
             coverage = run["http_coverage"]
             require(isinstance(coverage, dict) and all(
@@ -123,6 +116,27 @@ def normalize(data):
     # different window. Retain the original evidence separately for diagnosis.
     return runs, [row for key, row in unique.items()
                   if row["observation"] == "sender" or (*key[:3], "sender") not in unique]
+
+
+def control_events(trial):
+    """Return in-window §9 result transitions and why their coverage is incomplete, if it is.
+
+    CONTRACT §5 projects every §9 result transition as an ACK event. Its message text is
+    not specified, so only the type, command, and time are used.
+    """
+    captured = trial.get("controller_events")
+    if captured is None:
+        return [], "no Controller event history was captured after the window"
+    if captured["run_id"] != trial["run_id"] or any(row["run_id"] != trial["run_id"] for row in captured["items"]):
+        return [], "Controller event history belongs to another Run"
+    rows = [{**row, "timestamp_ms": (datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")) - EPOCH)
+             // timedelta(milliseconds=1)} for row in captured["items"] if row["type"] == "ACK"]
+    gap = None
+    if captured["requested_at_ms"] < trial["window_end_ms"]:
+        gap = "Controller event history was captured before the window ended"
+    elif len(captured["items"]) >= EVENTS_CAP:
+        gap = "Controller event history may be truncated"
+    return [row for row in rows if in_window(trial, row["timestamp_ms"])], gap
 
 
 def http_counts(trial, evidence, attempts):

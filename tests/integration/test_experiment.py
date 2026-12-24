@@ -28,6 +28,7 @@ class RunnerTest(unittest.TestCase):
         self.client = Mock()
         self.client.status.return_value = {'run_id': 'initial'}
         self.client.reset.return_value = 'new-run'
+        self.client.call.return_value = {'run_id': 'new-run', 'items': []}
 
     def read(self):
         return json.loads(self.path.read_text(encoding='utf-8'))
@@ -222,6 +223,45 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(trial['injection_dispatch'], 'ACKNOWLEDGED')
         self.assertEqual(trial['injection']['run_id'], 'new-run')
         self.assertEqual(sum(row['scope'] == 'trial' for row in trial['runner_http_attempts']), 1)
+
+
+    def test_event_history_is_captured_only_after_the_window(self):
+        ready = {'run_id': 'new-run', 'control_status': 'SUCCESS', 'active_path': 'B',
+                 'pending_command_id': None, 'last_command_id': 'cmd'}
+        event = {'run_id': 'new-run', 'event_id': 'synthetic-event', 'timestamp': '2026-01-01T00:00:00Z',
+                 'type': 'ACK', 'message': 'Synthetic result transition', 'command_id': 'cmd'}
+        for name, reply in (('captured', {'run_id': 'new-run', 'items': [event]}),
+                            ('run-changed', {'run_id': 'later-run', 'items': []}),
+                            ('unavailable', APIError('HTTP 503'))):
+            with self.subTest(case=name):
+                dataset, now = plan('events', 'mock'), 0
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def call(path, *, query):
+                    self.assertEqual((path, query), ('/api/events', '?limit=200'))
+                    self.assertGreaterEqual(now * 1000, dataset['trials'][0]['window_end_ms'])
+                    if isinstance(reply, APIError):
+                        raise reply
+                    return reply
+
+                self.client.status.side_effect = [{'run_id': 'initial'}, ready, ready]
+                self.client.inject.side_effect = lambda *_: {'run_id': 'new-run', 'scenario': 'PERSISTENT'}
+                self.client.call.side_effect = call
+                with patch('experiment.wait_status'), patch('experiment.normal', return_value=True), \
+                        patch('experiment.time.monotonic', side_effect=lambda: now), \
+                        patch('experiment.now_ms', side_effect=lambda: int(now * 1000)):
+                    execute(self.client, dataset, self.path, self.slot, {}, 5, sleep=sleep)
+                trial, = self.read()['trials']
+                if name == 'captured':
+                    self.assertEqual(trial['controller_events'],
+                                     {'requested_at_ms': trial['window_end_ms'], **reply})
+                    self.assertNotIn('controller_events_error', trial)
+                else:
+                    self.assertNotIn('controller_events', trial)
+                    self.assertTrue(trial['controller_events_error'])
 
 
 class ClientSmoke(unittest.TestCase):

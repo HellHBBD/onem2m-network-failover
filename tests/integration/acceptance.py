@@ -7,7 +7,10 @@ from pathlib import Path
 import time
 from uuid import uuid4
 
+from jsonschema import ValidationError
+
 from api_client import APIError, add_target, api_diagnostic, client_from, normal, target_lock, wait_status
+from mock_api import contract
 
 
 SCENARIOS = {
@@ -105,7 +108,34 @@ def check_transient(telemetry, applied_at):
     return valid[0][0]
 
 
-def check_late_reconciliation(kind, events, issued, command_id, unknown_id, unknown_updated_at, success_seen_at):
+def check_controller_timeout(path, run_id, command_id):
+    """Require CONTROL_TIMEOUT, then CONTROL_CONFIRMED, in the Controller's append-only log (CONTRACT §7)."""
+    decisions, unreadable = [], 0
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+                contract().validate('measurement', row)
+            except (ValueError, ValidationError):
+                unreadable += 1  # Not evidence for any command, but it may hide one.
+                continue
+            if (row['run_id'], row['command_id']) == (run_id, command_id) and row['stage'].startswith('CONTROL_'):
+                decisions.append(row)
+    stages = [row['stage'] for row in decisions]
+    require('CONTROL_FAILED' not in stages, 'F14 Controller log records a failed decision')
+    if 'CONTROL_CONFIRMED' not in stages:
+        raise EvidenceGap('Controller log has no CONTROL_CONFIRMED for this Run and command')
+    confirmed = stages.index('CONTROL_CONFIRMED')
+    if unreadable and 'CONTROL_TIMEOUT' not in stages:
+        raise EvidenceGap('Controller log has invalid records and no CONTROL_TIMEOUT for this command')
+    require('CONTROL_TIMEOUT' in stages[:confirmed], 'F14 Controller log has no CONTROL_TIMEOUT before CONTROL_CONFIRMED')
+    require('CONTROL_TIMEOUT' not in stages[confirmed:], 'F14 timeout follows confirmation in the Controller log')
+    if decisions[confirmed - 1]['timestamp_ms'] > decisions[confirmed]['timestamp_ms']:
+        raise EvidenceGap('Controller log timestamps contradict its record order')
+
+
+def check_late_reconciliation(kind, events, issued, command_id, unknown_id, unknown_updated_at, success_seen_at,
+                              run_id=None, controller_log=None):
     # The success read is an upper bound, not a substitute for the Controller's monotonic decision.
     require(success_seen_at - issued.timestamp() > 5, 'F14 observed premature SUCCESS before timeout')
     if unknown_id is not None:
@@ -138,12 +168,15 @@ def check_late_reconciliation(kind, events, issued, command_id, unknown_id, unkn
             if max(timeout) == min(late):
                 raise EvidenceGap('F14 timeout and late SUCCESS share a timestamp; order is unknown')
             return 'mock_event_history'
+    if controller_log is not None:
+        check_controller_timeout(controller_log, run_id, command_id)
+        return 'controller_measurements'
     if unknown_id is not None:
         return 'sampled_status'
     raise EvidenceGap('Timeout before SUCCESS was not established; authoritative Controller evidence is needed')
 
 
-def scenario_check(client, case, seconds):
+def scenario_check(client, case, seconds, controller_log=None):
     start = client.status()
     run_id = client.reset(start['run_id'])
     wait_status(client, run_id, normal, seconds)
@@ -215,7 +248,7 @@ def scenario_check(client, case, seconds):
                 raise EvidenceGap('F14 command and scenario application have the same timestamp; order is unknown')
             observed['timeout_evidence'] = check_late_reconciliation(
                 client.kind, events, issued, command_id, observed.get('unknown_command_id'),
-                unknown_updated_at, success_seen_at)
+                unknown_updated_at, success_seen_at, run_id, controller_log)
     if case in ('F04', 'F05'):
         require(any(r['type'] == 'ALARM' for r in events), 'No blocked alarm')
     if case == 'F01':
@@ -259,13 +292,13 @@ def read_check(client):
     return {'run_id': run_id}
 
 
-def run_checks(client, cases, seconds):
+def run_checks(client, cases, seconds, controller_log=None):
     results = []
     for case in cases:
         report = {'id': case, 'remaining_evidence': GAPS.get(case)}
         try:
             if case in SCENARIOS:
-                report['observation'] = scenario_check(client, case, seconds)
+                report['observation'] = scenario_check(client, case, seconds, controller_log)
             elif case == 'F16':
                 report['observation'] = auth_check(client)
             elif case == 'F21':
@@ -274,6 +307,8 @@ def run_checks(client, cases, seconds):
                 report['result'] = 'BLOCKED'
             elif client.kind == 'mock':
                 report['result'] = 'MOCK_PASS'
+            elif report['observation'].get('timeout_evidence') == 'controller_measurements':
+                report.update(result='PASS', remaining_evidence=None)
             else:
                 report['result'] = 'PARTIAL' if case in GAPS else 'PASS'
         except EvidenceGap as exc:
@@ -294,7 +329,11 @@ def main():
     action.add_argument('--reset', action='store_true')
     action.add_argument('--inject', choices=sorted({row[0] for row in SCENARIOS.values()}))
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--controller-measurements', type=Path,
+                        help='live Controller measurement JSONL, read-only; timeout evidence for F14')
     args = parser.parse_args()
+    if args.controller_measurements and args.kind == 'mock':
+        parser.error('--controller-measurements applies to live targets; the mock writes no measurement log')
     try:
         client = client_from(args)
         with target_lock(client):
@@ -304,7 +343,8 @@ def main():
             elif args.inject:
                 data = client.inject(before['run_id'], args.inject)
             else:
-                data = run_checks(client, cases if 'all' in args.cases else args.cases, args.observe)
+                data = run_checks(client, cases if 'all' in args.cases else args.cases, args.observe,
+                                  args.controller_measurements)
         text = json.dumps(data, indent=2) + '\n'
         if args.output:
             with args.output.open('x', encoding='utf-8') as stream:

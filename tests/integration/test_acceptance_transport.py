@@ -7,13 +7,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from acceptance import instant, run_checks
+from acceptance import history, instant, run_checks
 from api_client import APIError, Client
 from mock_api import Handler, MockAPI, MockServer
 
@@ -184,7 +185,8 @@ class WriteOutcomeTest(unittest.TestCase):
 
 
 class ScenarioOracleTest(unittest.TestCase):
-    def controlled_case(self, case, mode, kind='mock'):
+    def controlled_case(self, case, mode, kind='mock', controller_log=None):
+        """Run one case against the mock; controller_log(events) yields synthetic measurement rows."""
         now, wall = 0.0, time.time()
 
         def sleep(seconds):
@@ -276,9 +278,63 @@ class ScenarioOracleTest(unittest.TestCase):
                         super().send_header(keyword, value)
 
             server.RequestHandlerClass = UnmarkedReceiver
-        with running(server) as url, patch('api_client.time', clock), patch('acceptance.time', clock):
-            row, = run_checks(Client(url, kind, timeout=5, confirm=url), [case], 15)['checks']
+        with TemporaryDirectory() as directory, running(server) as url, \
+                patch('api_client.time', clock), patch('acceptance.time', clock):
+            log = None
+            if controller_log:
+                log = Path(directory) / 'controller.jsonl'
+
+                def written(client, run_id, resource, cap):
+                    # Stand in for the Controller's append-only log once the scenario has resolved.
+                    items = history(client, run_id, resource, cap)
+                    if resource == 'events':
+                        log.write_text(''.join(f'{line}\n' for line in controller_log(items)), encoding='utf-8')
+                    return items
+
+                with patch('acceptance.history', written):
+                    row, = run_checks(Client(url, kind, timeout=5, confirm=url), [case], 15, log)['checks']
+            else:
+                row, = run_checks(Client(url, kind, timeout=5, confirm=url), [case], 15)['checks']
         return row
+
+    def test_live_f14_uses_controller_timeout_then_confirmation(self):
+        def log(*stages, **changes):
+            def rows(events):
+                command = next(item for item in events if item['type'] == 'COMMAND')
+                sent = round(instant(command['timestamp']).timestamp() * 1000)
+                for stage, offset in stages:
+                    yield json.dumps({
+                        'run_id': command['run_id'], 'event_id': 'synthetic-trigger',
+                        'command_id': command['command_id'], 'source': 'controller', 'stage': stage,
+                        'timestamp_ms': sent + offset, 'outcome':
+                        {'CONTROL_TIMEOUT': 'TIMEOUT', 'CONTROL_FAILED': 'FAILED'}.get(stage, 'OK'), **changes})
+            return rows
+
+        timeout, confirmed = ('CONTROL_TIMEOUT', 5001), ('CONTROL_CONFIRMED', 5010)
+        for name, records, expected, reason in (
+            ('ordered', log(timeout, confirmed), 'PASS', None),
+            ('same-millisecond', log(timeout, ('CONTROL_CONFIRMED', 5001)), 'PASS', None),
+            ('no-timeout', log(confirmed), 'FAIL', 'no CONTROL_TIMEOUT before'),
+            ('reversed', log(confirmed, timeout), 'FAIL', 'no CONTROL_TIMEOUT before'),
+            ('renewed-timeout', log(timeout, confirmed, timeout), 'FAIL', 'timeout follows confirmation'),
+            ('failed', log(timeout, ('CONTROL_FAILED', 5010)), 'FAIL', 'failed decision'),
+            ('clock-step', log(timeout, ('CONTROL_CONFIRMED', 4000)), 'PARTIAL', 'contradict its record order'),
+            ('unconfirmed', log(timeout), 'PARTIAL', 'no CONTROL_CONFIRMED'),
+            ('other-run', log(timeout, confirmed, run_id='other-run'), 'PARTIAL', 'no CONTROL_CONFIRMED'),
+            ('other-command', log(timeout, confirmed, command_id='other'), 'PARTIAL', 'no CONTROL_CONFIRMED'),
+            ('unreadable', lambda events: ['{', *log(confirmed)(events)], 'PARTIAL', 'invalid records'),
+        ):
+            with self.subTest(case=name):
+                row = self.controlled_case('F14', 'rapid', kind='live', controller_log=records)
+                self.assertEqual(row['result'], expected, row)
+                self.assertNotIn('unknown_command_id', row.get('observation', {}))  # UNKNOWN fell between polls.
+                if reason:
+                    self.assertIn(reason, row['reason'])
+                else:
+                    self.assertEqual(row['observation']['timeout_evidence'], 'controller_measurements')
+                    self.assertIsNone(row['remaining_evidence'])
+        sampled = self.controlled_case('F14', 'valid', kind='live')
+        self.assertEqual((sampled['result'], sampled['observation']['timeout_evidence']), ('PARTIAL', 'sampled_status'))
 
     def test_f10_requires_observed_recovery_without_additional_switch(self):
         for mode, expected in (('valid', 'MOCK_PASS'), ('ignored', 'FAIL'), ('missing', 'PARTIAL'),

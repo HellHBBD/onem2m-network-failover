@@ -11,14 +11,13 @@ from tempfile import TemporaryDirectory
 from jsonschema import Draft202012Validator
 
 from analysis_evidence import (
-    choice, http_counts, in_window, integer, normalize, require, text,
+    choice, control_events, http_counts, in_window, integer, normalize, require, text,
 )
 from analysis_report import aggregate, markdown, svg
 
 
-SCHEMA = (Path(__file__).resolve().parents[2]
-          / "docs/development/contracts/schemas/measurement.schema.json")
-DEADLINE_NS = 5_000_000_000
+SCHEMAS = Path(__file__).resolve().parents[2] / "docs/development/contracts/schemas"
+DEADLINE_MS = 5_000
 OTHER = "other_unresolved"
 TIMED_OUT = "unresolved_after_timeout"
 OUTPUT_RECEIPT = '.analysis-outputs.json'
@@ -31,6 +30,7 @@ def read_json(path):
 def manifest_trials(manifest):
     require(isinstance(manifest, dict) and choice(manifest.get("evidence_kind"), {"live", "synthetic"})
             and text(manifest.get("experiment_id")) and isinstance(manifest.get("trials"), list), "dataset")
+    events = Draft202012Validator(read_json(SCHEMAS / "events-response.schema.json"))
     ids, runs = set(), set()
     for index, trial in enumerate(manifest["trials"]):
         where = f"dataset.trials[{index}]"
@@ -42,13 +42,17 @@ def manifest_trials(manifest):
                  and "seed" in trial and (trial["seed"] is None or type(trial["seed"]) is int
                                           or text(trial["seed"])), where)
         require(trial["trial_id"] not in ids and trial["run_id"] not in runs, f"{where}: repeated trial/run ID")
+        captured = trial.get("controller_events")
+        require(captured is None or (isinstance(captured, dict) and integer(captured.get("requested_at_ms"))
+                and events.is_valid({k: v for k, v in captured.items() if k != "requested_at_ms"})),
+                f"{where}.controller_events")
         ids.add(trial["trial_id"])
         runs.add(trial["run_id"])
     return manifest["trials"]
 
 
 def measurements(paths, trials):
-    validator = Draft202012Validator(read_json(SCHEMA))
+    validator = Draft202012Validator(read_json(SCHEMAS / "measurement.schema.json"))
     by_run = defaultdict(list)
     raw = []
     for path, expected_source in paths:
@@ -98,58 +102,61 @@ def elapsed(start, end, clock, start_name, end_name):
     return {"value": None, "reason": "; ".join(reasons)} if reasons else {"value": value, "reason": None}
 
 
-def decision(command_rows, transitions, complete, issues):
-    """Use Controller §9 decisions, not differences between wall timestamps."""
-    kinds = defaultdict(set)
-    for row in transitions:
-        kinds[row["kind"]].add(row["elapsed_ns"])
-    timed_out = (any(row["stage"] == "CONTROL_TIMEOUT" for row in command_rows)
-                 or any(value > DEADLINE_NS for value in kinds["timeout"] | kinds["confirmed"] | kinds["failed"]))
-    revoked = bool(kinds["revoked"])
-    # A revocation is terminal even when it contradicts older confirmation rows.
+def decision(command_rows, latency, acks, gap, issues):
+    """Classify one command from Controller records.
+
+    CONTROL_TIMEOUT is the Controller's own monotonic §9 decision, so it always makes a
+    result late. The t4 - t2 check only withholds credit when that record is missing.
+    """
+    timeout, confirmed, failed = (pick(command_rows, stage) for stage in
+                                  ("CONTROL_TIMEOUT", "CONTROL_CONFIRMED", "CONTROL_FAILED"))
+    result = confirmed or failed
+    timed_out = timeout is not None
     unresolved = TIMED_OUT if timed_out else OTHER
-    failed_stage = any(row["stage"] == "CONTROL_FAILED" for row in command_rows)
-    confirmed_stage = any(row["stage"] == "CONTROL_CONFIRMED" for row in command_rows)
-    execution_failed = any(row['stage'] == 'COMMAND_EXECUTED' and row['outcome'] == 'FAILED'
-                           for row in command_rows)
-    execution_conflict = bool(kinds['confirmed'] or confirmed_stage) and execution_failed
-    failure_conflict = bool(kinds['failed'] or failed_stage) and any(
-        row['stage'] == 'COMMAND_EXECUTED' and row['outcome'] == 'OK' for row in command_rows)
+    executions = {row["outcome"] for row in command_rows if row["stage"] == "COMMAND_EXECUTED"}
+    execution_conflict = confirmed and "FAILED" in executions
+    failure_conflict = failed and "OK" in executions
     if execution_conflict:
         issues.append('Device FAILED execution contradicts Controller confirmation')
     if failure_conflict:
         issues.append('Device successful execution contradicts Controller failure')
-    if revoked:
+    # Each measured decision has one ACK event. §9 allows only a conflict to follow a
+    # result, so a further transition from that point on revokes it.
+    measured = sum(row is not None for row in (timeout, confirmed, failed))
+    unmatched = len(acks) > measured
+    if unmatched and result and sum(row["timestamp_ms"] >= result["timestamp_ms"] for row in acks) > 1:
         return unresolved, timed_out, True, "Controller conflict/revocation"
-    contradictory = (failure_conflict or any(len(kinds[kind]) > 1 for kind in ("confirmed", "failed", "timeout"))
-                     or any(value <= DEADLINE_NS for value in kinds["timeout"])
-                     or ((kinds["confirmed"] or confirmed_stage) and
-                         (kinds["failed"] or failed_stage or execution_failed))
-                     or (timed_out and any(value <= DEADLINE_NS for value in kinds["confirmed"] | kinds["failed"]))
-                     or any(timeout > result for timeout in kinds["timeout"]
-                            for result in kinds["confirmed"] | kinds["failed"]))
-    if contradictory:
+    if (execution_conflict or failure_conflict or (confirmed and failed)
+            or (timeout and result and timeout["timestamp_ms"] > result["timestamp_ms"])):
         issues.append("contradictory Controller evidence")
         return unresolved, timed_out, False, issues[-1]
-    if kinds["confirmed"]:
-        if not complete:
-            return unresolved, timed_out, False, "missing complete Controller coverage through window end"
-        on_time = next(iter(kinds["confirmed"])) <= DEADLINE_NS
-        return ("timely_success" if on_time else "late_success"), timed_out, False, "Controller monotonic decision"
-    if kinds["failed"] or failed_stage:
-        if not complete:
-            return unresolved, timed_out, False, "missing complete Controller coverage through window end"
-        return "confirmed_failure", timed_out, False, "Controller confirmed failed ACK + state"
-    if confirmed_stage:
-        return unresolved, timed_out, False, "missing Controller monotonic confirmation"
+    if confirmed and not timed_out:
+        if latency["value"] is None:
+            issues.append(f"invalid timing: {latency['reason']}")
+            return OTHER, False, False, issues[-1]
+        if latency["value"] > DEADLINE_MS:
+            issues.append(f"evidence inconsistency: confirmation latency exceeds {DEADLINE_MS} ms "
+                          "without CONTROL_TIMEOUT")
+            return OTHER, False, False, issues[-1]
+    if unmatched:
+        issues.append("Controller result transition without a matching measurement")
+        return unresolved, timed_out, False, issues[-1]
+    if result:
+        if not gap and len(acks) < measured:
+            gap = "Controller event history omits a measured decision"
+        if gap:
+            return unresolved, timed_out, False, f"revocation coverage incomplete: {gap}"
+        if failed:
+            return "confirmed_failure", timed_out, False, "Controller confirmed failed ACK + state"
+        return (("late_success", True, False, "Controller confirmation after CONTROL_TIMEOUT") if timed_out else
+                ("timely_success", False, False, f"Controller confirmation within {DEADLINE_MS} ms"))
     if timed_out:
         return unresolved, True, False, "Controller timeout without confirmed outcome"
-    return OTHER, False, False, ("no Controller resolution evidence" if command_rows or transitions
-                                  else "no command evidence")
+    return OTHER, False, False, "no Controller resolution evidence" if command_rows else "no command evidence"
 
 
 def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, t2,
-                      transitions, command_id, trigger, evidence, groups):
+                      first, command_id, trigger, evidence, groups):
     """Attribute a successful decision to the scripted fault, independently of timeliness."""
     if fault is None or trial['scenario'] != 'PERSISTENT':
         return 'missing', 'missing unambiguous PERSISTENT fault onset'
@@ -157,33 +164,30 @@ def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, t2
     device = clock.get('device') is True
     controller = clock.get('controller') is True
     comparable = device and controller and clock.get('cross_process') is True
-    confirmations = [row for row in transitions if row['kind'] == 'confirmed']
-    first = evidence.get('first_affected_event_id')
     # Use schema-admitted, Run-scoped copies for causal checks even when no
-    # unique measurement can be selected for timing. Copies at one step (and
-    # the parallel confirmation sources) are not ordered against each other.
+    # unique measurement can be selected for timing. Copies at one step are
+    # not ordered against each other.
     keys = [('FAULT_INJECTED', None, None)]
     if first != trigger:
         keys.append(('TELEMETRY_SENT', first, None))
     keys.extend((('TELEMETRY_SENT', trigger, None), ('TELEMETRY_ACQUIRED', trigger, None),
                  ('FAULT_DETECTED', trigger, None), ('COMMAND_SENT', trigger, command_id),
-                 ('COMMAND_EXECUTED', trigger, command_id)))
+                 ('COMMAND_EXECUTED', trigger, command_id), ('CONTROL_CONFIRMED', trigger, command_id)))
     chain = [groups.get(key, ()) for key in keys]
-    chain.append((*groups.get(('CONTROL_CONFIRMED', trigger, command_id), ()), *confirmations))
     latest = {}
     for step in chain:
         for row in step:
-            source = row.get('source', 'controller')
+            source = row['source']
             if any(start > row['timestamp_ms'] and (clock.get(source) is True if previous == source else comparable)
                    for previous, start in latest.items()):
                 return 'invalid', 'correlated fault, telemetry, command, execution or confirmation is out of causal order'
         for row in step:
-            source, timestamp = row.get('source', 'controller'), row['timestamp_ms']
+            source, timestamp = row['source'], row['timestamp_ms']
             latest[source] = max(latest.get(source, timestamp), timestamp)
     explicit = evidence.get('fault_attribution')
     if explicit and (explicit['command_id'], explicit['event_id']) == (command_id, trigger):
         return 'established', 'explicit fault-to-trigger-to-command trace'
-    if comparable and first_sent and trigger_sent and trigger_detect and t2 and confirmations:
+    if comparable and first_sent and trigger_sent and trigger_detect and t2:
         return 'established', 'matching post-onset Device trigger and Controller detection'
     return 'missing', 'missing comparable fault-to-trigger-to-command evidence or explicit causal trace'
 
@@ -206,24 +210,33 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
         else:
             conflicts.add(key)
             issues.append(f'{key[0]}: conflicting records for event={key[1]}, command={key[2]}')
-    control = evidence.get("controller", {})
-    transitions = [row for row in control.get("transitions", []) if in_window(trial, row["timestamp_ms"])]
+    acks, gap = control_events(trial)
+    clock = evidence.get("clock", {})
     command_rows = [row for row in rows if row["command_id"] is not None]
-    identities = ({(row["command_id"], row["event_id"]) for row in command_rows + transitions}
+    identities = ({(row["command_id"], row["event_id"]) for row in command_rows}
                   | {(key[2], key[1]) for key in conflicts if key[2] is not None})
     command_id = trigger = None
-    if len(identities) > 1 or any(key[2] is not None and key[0] != 'COMMAND_SENT' for key in conflicts):
+    if (len(identities) > 1 or any(key[2] is not None and key[0] != 'COMMAND_SENT' for key in conflicts)
+            or (identities and {row["command_id"] for row in acks} - {command for command, _ in identities})):
         issues.append("conflicting command identities or outcome records")
-        _, timed_out, revoked, _ = decision(command_rows, transitions, False, [])
+        timed_out, revoked = any(key[0] == 'CONTROL_TIMEOUT' for key in groups), False
         outcome, reason = (TIMED_OUT if timed_out else OTHER), issues[-1]
         command_rows = []  # No join across contradictory identities.
     else:
         if identities:
             command_id, trigger = next(iter(identities))
-        outcome, timed_out, revoked, reason = decision(command_rows, transitions, control.get("complete"), issues)
+        latency = elapsed(pick(command_rows, "COMMAND_SENT"), pick(command_rows, "CONTROL_CONFIRMED"),
+                          clock, "t2", "t4")
+        outcome, timed_out, revoked, reason = decision(command_rows, latency, acks, gap, issues)
 
-    first = evidence.get("first_affected_event_id")
-    clock = evidence.get("clock", {})
+    # FAULT_INJECTED names the first affected telemetry; the contract lets it be null.
+    affected = {row["event_id"] for row in groups.get(("FAULT_INJECTED", None, None), ())}
+    affected = (affected | {evidence.get("first_affected_event_id")}) - {None}
+    first = next(iter(affected)) if len(affected) == 1 else None
+    first_reason = "missing Device first affected Event ID"
+    if len(affected) > 1:
+        first_reason = "conflicting first affected Event IDs"
+        issues.append(first_reason)
     fault = pick(rows, "FAULT_INJECTED")
     detect = pick(rows, "FAULT_DETECTED", after=fault["timestamp_ms"]) if fault else None
     if any(key[0] == 'FAULT_DETECTED' for key in conflicts):
@@ -239,7 +252,7 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
     attribution = None
     if outcome in ('timely_success', 'late_success'):
         kind, detail = fault_attribution(trial, fault, sent, trigger_sent, trigger_detect, t2,
-                                         transitions, command_id, trigger, evidence, groups)
+                                         first, command_id, trigger, evidence, groups)
         attribution = {'status': kind, 'reason': detail}
         if kind != 'established':
             issues.append(detail)
@@ -260,18 +273,12 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
     if not first:
         for name in ("acquisition_ms", "notification_diagnostic_ms"):
             if metrics[name]["reason"] != "not applicable to polling":
-                metrics[name] = {"value": None, "reason": "missing Device first affected Event ID"}
+                metrics[name] = {"value": None, "reason": first_reason}
     invalid_confirmation = ('contradictory execution or Controller evidence' if any(
                             issue in issues for issue in ('contradictory Controller evidence',
                                                          'Device FAILED execution contradicts Controller confirmation'))
                             else attribution['reason'] if attribution and attribution['status'] != 'established'
                              else None)
-    confirmed = {r['timestamp_ms'] for r in transitions if r['kind'] == 'confirmed'}
-    if not invalid_confirmation and t4 and confirmed and clock.get('controller') is True:
-        # Compare the UTC-ms observations of the decision, not wall and monotonic durations.
-        if confirmed != {t4['timestamp_ms']}:
-            invalid_confirmation = 'cannot establish the same first confirmation from measurement and Controller decision timestamps'
-            issues.append(invalid_confirmation)
     if invalid_confirmation:
         for name in ("confirmation_ms", "fault_to_confirmation_ms", "trigger_e2e_ms"):
             metrics[name] = {"value": None, "reason": invalid_confirmation}
@@ -283,13 +290,13 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
         **trial, "command_id": command_id, "trigger_event_id": trigger, "first_affected_event_id": first,
         "outcome": outcome, "outcome_reason": reason, "timeout": timed_out, "revoked": revoked,
         'fault_attribution': attribution,
-        "issues": issues, "clock": clock, "controller_coverage_complete": control.get("complete"),
+        "issues": issues, "clock": clock, "controller_event_gap": gap,
         "timestamps_ms": {name: row["timestamp_ms"] if row else None for name, row in {
             "t_fault": fault, "t0": sent, "t1": received if trial["condition"] == "notification" else None,
             "t_acq": acq, "t_detect": detect, "t2": t2, "t3": t3, "t4": t4, "trigger_t0": trigger_sent,
         }.items()},
         "detection_event_id": detect["event_id"] if detect else None,
-        "controller_transitions_in_window": transitions, "metrics": metrics,
+        "controller_transitions_in_window": acks, "metrics": metrics,
         "http": http_counts(trial, evidence, attempts),
     }
 

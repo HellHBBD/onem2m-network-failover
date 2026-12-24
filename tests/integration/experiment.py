@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 import time
 from uuid import uuid4
 
+from analysis_evidence import EVENTS_CAP
 from api_client import APIError, add_target, api_diagnostic, client_from, normal, target_lock, wait_status
 
 
@@ -157,7 +158,7 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
             trial['injection_dispatch'] = 'UNCERTAIN' if exc.uncertain else 'NOT_SENT'
         checkpoint()
         sleep(max(0, deadline - time.monotonic()))
-        # Silence during the measured window. This post-window read is diagnostic only;
+        # Silence during the measured window. This post-window status read is diagnostic only;
         # acceptance is determined by measurement and correlated Controller evidence.
         try:
             status = client.status()
@@ -168,6 +169,15 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
             trial['command_id'] = status['pending_command_id'] or status['last_command_id']
         except APIError as exc:
             trial['diagnostic_error'] = str(exc)
+        # §5 projects §9 transitions as ACK events; the analysis derives revocations from them.
+        requested = now_ms()
+        try:
+            events = client.call('/api/events', query=f'?limit={EVENTS_CAP}')
+            if events['run_id'] != run_id:
+                raise APIError('Run changed before the event history was read')
+            trial['controller_events'] = {'requested_at_ms': requested, **events}
+        except APIError as exc:
+            trial['controller_events_error'] = str(exc)
         trial['runner_state'] = 'OBSERVATION_WINDOW_ENDED'
     finally:
         client.on_send = None
@@ -232,7 +242,8 @@ def main():
                 raise APIError('Trial requires --confirm-target, TEST_MODE=true and TEST_TOKEN')
             trial = execute(client, dataset, args.dataset, slot, setup, args.observe)
             print(json.dumps(trial, indent=2))
-            return 1 if trial.get('injection_error') or trial.get('diagnostic_error') else 0
+            return 1 if any(trial.get(key) for key in
+                            ('injection_error', 'diagnostic_error', 'controller_events_error')) else 0
     except APIError as exc:
         parser.exit(1, f'{api_diagnostic(exc)}\n')
     except (ValueError, KeyError, TypeError, OSError) as exc:
