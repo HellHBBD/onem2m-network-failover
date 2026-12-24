@@ -52,7 +52,7 @@ record = device.create_cin("telemetry", payload)
 ```
 
 - `start` 只把各角色自己的身分交給該程序；Device 不會取得 Controller 或管理員身分。
-- 每次 `start` 都會重建訂閱並重新執行回呼驗證。OM2M 連續通知失敗數次後會自行刪除訂閱，因此任一服務重啟後都必須重新執行 `stop` 與 `start`。
+- 每次 `start` 都會重建訂閱並重新執行回呼驗證。OM2M 連續通知失敗後可能自行刪除訂閱（依版本而異），因此任一服務重啟後都必須重新執行 `stop` 與 `start`。
 - 回呼須回應 HTTP 200。若回應帶有 `X-M2M-RSC`，值必須是 `2000`，否則 OM2M 視為通知失敗。
 - 驗證請求為 `{"m2m:sgn": {"m2m:vrq": true, "m2m:sud": false}}`，不含訂閱參照。
 - 事件為 `m2m:sgn` → `m2m:nev` → `m2m:rep` → `m2m:cin`；`m2m:sur` 是訂閱的資源 ID（例如 `/in-cse/sub-123`），不是名稱路徑。
@@ -90,7 +90,7 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | `mbs`、`mia` 只儲存，不會淘汰資料 | 無法以位元組或時間限制保留量 | 以 `mni` 限制筆數 |
 | `enc` 被忽略，`exc` 沒有效果 | 無法過濾事件或限制通知次數 | B 依契約回查 CIN，忽略其他事件；以 `mni` 與每秒一筆的頻率控制總量 |
 | `ct` 預設只到秒 | 同一秒內 `/la` 與 `mni` 淘汰可能選錯資料 | `prepare-cse` 改為毫秒；未修改的 CSE 會在預檢失敗 |
-| 連續 5 次通知失敗會刪除訂閱（預設設定） | 服務短暫停止後不再收到事件 | 重啟後以 `stop`、`start` 重建訂閱 |
+| 連續通知失敗可能刪除訂閱（自編 1.4.1 為 5 次；Lab 版本在預檢的 12 次內未刪除） | 服務短暫停止後不再收到事件 | 重啟後以 `stop`、`start` 重建訂閱 |
 | CoAP listener 可能另外綁定 UDP port | 不在 `exposure` 的檢查範圍 | 以主機防火牆阻擋，或自該份 CSE 移除 CoAP bundle |
 
 ### 明文連線

@@ -205,6 +205,8 @@ class Provisioner:
         """Originators besides the administrator that the built-in policy admits."""
         found = self.admin.find(BUILTIN_ACP)
         if found is None:
+            # While OM2M is still starting every path is a 404; that is not a missing policy.
+            self.admin.get_resource("")
             return []
         acp = unwrap(found, "acp")
         return sorted((set(policy_map(acp.get("pv"))) | set(policy_map(acp.get("pvs"))))

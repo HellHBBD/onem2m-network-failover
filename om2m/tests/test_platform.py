@@ -183,6 +183,10 @@ class ProvisionTests(Base):
         self.fails("HTTP", lambda: known.get_resource(path), 403)
         self.assertEqual(self.platform.check_existing(require_all=True), [])
 
+    def test_harden_does_not_pass_while_the_cse_is_starting(self):
+        self.cse.tree.clear()  # every path answers 404, as OM2M does before it is ready
+        self.fails("HTTP", self.platform.harden_builtin, 404)
+
     def test_cleanup(self):
         self.platform.initialize()
         self.platform.cleanup()

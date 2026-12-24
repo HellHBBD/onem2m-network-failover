@@ -375,12 +375,29 @@ def cmd_stop(args):
         raise OperationError("not every service confirmed the pause")
 
 
+def host_addresses() -> list:
+    """Non-loopback IPv4 addresses of this host."""
+    found = set()
+    try:
+        found.update(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None,
+                                                               socket.AF_INET))
+    except OSError:
+        pass
+    # Ubuntu maps the host name to 127.0.1.1, so also ask which address the default route
+    # uses. Connecting a UDP socket sends nothing; the target is a documentation address.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            found.add(probe.getsockname()[0])
+        except OSError:
+            pass
+    return sorted(a for a in found if not a.startswith("127.") and a != "0.0.0.0")
+
+
 def cmd_exposure(args):
     """Report which project ports answer on a non-loopback address of this host."""
     settings = load_settings()
-    addresses = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None,
-                                                           socket.AF_INET)}
-    addresses = sorted(a for a in addresses if not a.startswith("127."))
+    addresses = host_addresses()
     exposed = []
     for key in ("cse_base_url", "controller_url", "device_url"):
         parts = urlsplit(settings[key])
@@ -391,6 +408,7 @@ def cmd_exposure(args):
                 if probe.connect_ex((address, port)) == 0:
                     exposed.append(f"{key} port {port}")
         print(f"{key}: {parts.scheme} port {port}")
+    print("tested addresses: " + (", ".join(addresses) or "none"))
     if not addresses:
         raise OperationError("no non-loopback address to test from; result is inconclusive")
     if exposed:
