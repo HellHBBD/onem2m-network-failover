@@ -1,0 +1,37 @@
+{
+  "m2m:acp": {
+    "rn": "Network_ACP_acknowledgements",
+    "pv": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        },
+        {
+          "acor": [
+            "${DEVICE}"
+          ],
+          "acop": 1
+        },
+        {
+          "acor": [
+            "${CONTROLLER}"
+          ],
+          "acop": 50
+        }
+      ]
+    },
+    "pvs": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        }
+      ]
+    }
+  }
+}

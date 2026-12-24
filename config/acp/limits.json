@@ -1,0 +1,17 @@
+{
+  "mbs": {
+    "telemetry": 2000000,
+    "commands": 500000,
+    "acknowledgements": 500000,
+    "state": 250000,
+    "alarms": 500000,
+    "audit": 2000000
+  },
+  "mia": 86400,
+  "exc": 100000,
+  "enc": {
+    "net": [
+      3
+    ]
+  }
+}

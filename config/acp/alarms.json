@@ -1,0 +1,37 @@
+{
+  "m2m:acp": {
+    "rn": "Network_ACP_alarms",
+    "pv": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        },
+        {
+          "acor": [
+            "${CONTROLLER}"
+          ],
+          "acop": 35
+        },
+        {
+          "acor": [
+            "${VIEWER}"
+          ],
+          "acop": 34
+        }
+      ]
+    },
+    "pvs": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        }
+      ]
+    }
+  }
+}

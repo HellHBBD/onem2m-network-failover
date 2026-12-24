@@ -1,0 +1,43 @@
+{
+  "m2m:acp": {
+    "rn": "Network_ACP_state",
+    "pv": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        },
+        {
+          "acor": [
+            "${DEVICE}"
+          ],
+          "acop": 1
+        },
+        {
+          "acor": [
+            "${CONTROLLER}"
+          ],
+          "acop": 34
+        },
+        {
+          "acor": [
+            "${VIEWER}"
+          ],
+          "acop": 34
+        }
+      ]
+    },
+    "pvs": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        }
+      ]
+    }
+  }
+}
