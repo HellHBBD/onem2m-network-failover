@@ -9,7 +9,8 @@ Pass one JSON object with optional ``runs`` (keyed by Run ID) and
   Do not derive it from Controller observations. A disagreement is reported.
 * ``clock``: booleans ``device`` and ``controller`` for within-process wall
   timestamps; ``cross_process`` additionally attests comparability. Omit an
-  unknown flag; use false for a known-invalid clock.
+  unknown flag; use false for a known-invalid clock. ``controller`` is needed
+  for ``t4 - t2`` values, not for the timely/late classification (CONTRACT §7).
 * ``fault_attribution``: optional ``{command_id, event_id}`` normalized from
   an independently correlated trace linking this Run's actual scripted fault
   to the triggering observation and command. Use when wall clocks cannot

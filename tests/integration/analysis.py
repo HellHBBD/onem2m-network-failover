@@ -102,11 +102,13 @@ def elapsed(start, end, clock, start_name, end_name):
     return {"value": None, "reason": "; ".join(reasons)} if reasons else {"value": value, "reason": None}
 
 
-def decision(command_rows, latency, acks, gap, issues):
+def decision(command_rows, sends, acks, gap, issues):
     """Classify one command from Controller records.
 
-    CONTROL_TIMEOUT is the Controller's own monotonic §9 decision, so it always makes a
-    result late. The t4 - t2 check only withholds credit when that record is missing.
+    CONTROL_TIMEOUT is the Controller's own monotonic §9 decision, so it alone separates late
+    from timely (§7). Wall timestamps never do: when they contradict that record the result
+    stays unresolved, and when latency is unavailable only the timing sample is lost.
+    ``sends`` holds every COMMAND_SENT copy, so a conflicting copy cannot hide a contradiction.
     """
     timeout, confirmed, failed = (pick(command_rows, stage) for stage in
                                   ("CONTROL_TIMEOUT", "CONTROL_CONFIRMED", "CONTROL_FAILED"))
@@ -130,14 +132,16 @@ def decision(command_rows, latency, acks, gap, issues):
             or (timeout and result and timeout["timestamp_ms"] > result["timestamp_ms"])):
         issues.append("contradictory Controller evidence")
         return unresolved, timed_out, False, issues[-1]
-    if confirmed and not timed_out:
-        if latency["value"] is None:
-            issues.append(f"invalid timing: {latency['reason']}")
-            return OTHER, False, False, issues[-1]
-        if latency["value"] > DEADLINE_MS:
-            issues.append(f"evidence inconsistency: confirmation latency exceeds {DEADLINE_MS} ms "
-                          "without CONTROL_TIMEOUT")
-            return OTHER, False, False, issues[-1]
+    # Recorded values are compared whether or not the clock is attested, so that omitting
+    # the attestation cannot improve an outcome.
+    latencies = [confirmed["timestamp_ms"] - row["timestamp_ms"] for row in sends] if confirmed else []
+    if latencies and min(latencies) < 0:
+        issues.append(f"evidence inconsistency: negative t4 - t2 ({min(latencies)} ms)")
+        return unresolved, timed_out, False, issues[-1]
+    if latencies and not timed_out and max(latencies) > DEADLINE_MS:
+        issues.append(f"evidence inconsistency: t4 - t2 is {max(latencies)} ms, over {DEADLINE_MS} ms, "
+                      "without CONTROL_TIMEOUT")
+        return unresolved, timed_out, False, issues[-1]
     if unmatched:
         issues.append("Controller result transition without a matching measurement")
         return unresolved, timed_out, False, issues[-1]
@@ -149,21 +153,22 @@ def decision(command_rows, latency, acks, gap, issues):
         if failed:
             return "confirmed_failure", timed_out, False, "Controller confirmed failed ACK + state"
         return (("late_success", True, False, "Controller confirmation after CONTROL_TIMEOUT") if timed_out else
-                ("timely_success", False, False, f"Controller confirmation within {DEADLINE_MS} ms"))
+                ("timely_success", False, False, "Controller confirmation without CONTROL_TIMEOUT"))
     if timed_out:
         return unresolved, True, False, "Controller timeout without confirmed outcome"
     return OTHER, False, False, "no Controller resolution evidence" if command_rows else "no command evidence"
 
 
-def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, t2,
-                      first, command_id, trigger, evidence, groups):
+def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, first,
+                      command_id, trigger, evidence, groups):
     """Attribute a successful decision to the scripted fault, independently of timeliness."""
     if fault is None or trial['scenario'] != 'PERSISTENT':
         return 'missing', 'missing unambiguous PERSISTENT fault onset'
     clock = evidence.get('clock', {})
-    device = clock.get('device') is True
-    controller = clock.get('controller') is True
-    comparable = device and controller and clock.get('cross_process') is True
+    # clock.controller is needed for latency values, not for this link; only a clock known to
+    # be invalid breaks comparability.
+    comparable = (clock.get('device') is True and clock.get('cross_process') is True
+                  and clock.get('controller') is not False)
     # Use schema-admitted, Run-scoped copies for causal checks even when no
     # unique measurement can be selected for timing. Copies at one step are
     # not ordered against each other.
@@ -178,7 +183,7 @@ def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, t2
     for step in chain:
         for row in step:
             source = row['source']
-            if any(start > row['timestamp_ms'] and (clock.get(source) is True if previous == source else comparable)
+            if any(start > row['timestamp_ms'] and (clock.get(source) is not False if previous == source else comparable)
                    for previous, start in latest.items()):
                 return 'invalid', 'correlated fault, telemetry, command, execution or confirmation is out of causal order'
         for row in step:
@@ -187,7 +192,7 @@ def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, t2
     explicit = evidence.get('fault_attribution')
     if explicit and (explicit['command_id'], explicit['event_id']) == (command_id, trigger):
         return 'established', 'explicit fault-to-trigger-to-command trace'
-    if comparable and first_sent and trigger_sent and trigger_detect and t2:
+    if comparable and first_sent and trigger_sent and trigger_detect:
         return 'established', 'matching post-onset Device trigger and Controller detection'
     return 'missing', 'missing comparable fault-to-trigger-to-command evidence or explicit causal trace'
 
@@ -225,9 +230,8 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
     else:
         if identities:
             command_id, trigger = next(iter(identities))
-        latency = elapsed(pick(command_rows, "COMMAND_SENT"), pick(command_rows, "CONTROL_CONFIRMED"),
-                          clock, "t2", "t4")
-        outcome, timed_out, revoked, reason = decision(command_rows, latency, acks, gap, issues)
+        sends = groups.get(("COMMAND_SENT", trigger, command_id), ())
+        outcome, timed_out, revoked, reason = decision(command_rows, sends, acks, gap, issues)
 
     # FAULT_INJECTED names the first affected telemetry; the contract lets it be null.
     affected = {row["event_id"] for row in groups.get(("FAULT_INJECTED", None, None), ())}
@@ -251,8 +255,8 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
     trigger_detect = pick(rows, 'FAULT_DETECTED', event=trigger) if trigger else None
     attribution = None
     if outcome in ('timely_success', 'late_success'):
-        kind, detail = fault_attribution(trial, fault, sent, trigger_sent, trigger_detect, t2,
-                                         first, command_id, trigger, evidence, groups)
+        kind, detail = fault_attribution(trial, fault, sent, trigger_sent, trigger_detect, first,
+                                         command_id, trigger, evidence, groups)
         attribution = {'status': kind, 'reason': detail}
         if kind != 'established':
             issues.append(detail)
@@ -284,6 +288,8 @@ def analyze_trial(trial, rows, evidence, attempts, input_issues):
             metrics[name] = {"value": None, "reason": invalid_confirmation}
     if attribution and attribution['status'] == 'invalid':
         metrics['configuration_ms'] = {'value': None, 'reason': attribution['reason']}
+    if outcome in ("timely_success", "late_success") and metrics["confirmation_ms"]["value"] is None:
+        issues.append(f"invalid timing: {metrics['confirmation_ms']['reason']}")
     metrics["timely_confirmation_ms"] = (metrics["confirmation_ms"] if outcome == "timely_success"
                                           else {"value": None, "reason": "not a timely success"})
     return {

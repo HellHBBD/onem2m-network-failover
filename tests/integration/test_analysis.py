@@ -135,16 +135,19 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(summary["conditions"]["notification"]["revoked"], 2)
         self.assertEqual(summary["conditions"]["notification"]["timely_success_rate"], 2 / 8)
 
-    def test_timeliness_uses_contract_timestamps_and_timeout_records(self):
+    def test_timeliness_follows_timeout_records_not_wall_latency(self):
         """Synthetic §7/§9 boundary records; no hand-written decision evidence is supplied."""
+        over = "over 5000 ms, without CONTROL_TIMEOUT"
         cases = (
-            ("exactly-5s", 5000, None, "timely_success", "within 5000 ms"),
-            ("just-over-without-timeout", 5001, None, "other_unresolved", "evidence inconsistency"),
-            ("far-over-without-timeout", 9000, None, "other_unresolved", "evidence inconsistency"),
+            ("exactly-5s", 5000, None, "timely_success", "without CONTROL_TIMEOUT"),
+            ("just-over-without-timeout", 5001, None, "other_unresolved", over),
+            ("far-over-without-timeout", 9000, None, "other_unresolved", over),
             ("late-after-timeout", 5010, 5001, "late_success", "after CONTROL_TIMEOUT"),
             # A stepped wall clock must not turn a recorded timeout into a timely result (§7).
             ("timeout-with-short-latency", 4000, 3900, "late_success", "after CONTROL_TIMEOUT"),
             ("timeout-after-confirmation", 4000, 5001, "unresolved_after_timeout", "contradictory"),
+            ("negative", -100, None, "other_unresolved", "negative t4 - t2 (-100 ms)"),
+            ("negative-after-timeout", -100, -200, "unresolved_after_timeout", "negative t4 - t2 (-100 ms)"),
         )
         for name, latency, timeout, *_ in cases:
             trial = self.trial(name, "notification")
@@ -157,28 +160,65 @@ class AnalysisTest(unittest.TestCase):
                 self.assertEqual(record["outcome"], outcome)
                 self.assertIn(reason, record["outcome_reason"])
                 self.assertEqual(record["timeout"], timeout is not None)
+                if outcome != "unresolved_after_timeout":
+                    self.assertEqual(record["metrics"]["confirmation_ms"]["value"], latency if latency >= 0 else None)
                 self.assertEqual(record["metrics"]["timely_confirmation_ms"]["value"],
                                  latency if outcome == "timely_success" else None)
-        self.assertEqual(summary["conditions"]["notification"]["admitted"], len(cases))
+        notification = summary["conditions"]["notification"]
+        self.assertEqual((notification["admitted"], notification["timely_success_rate"]), (len(cases), 1 / len(cases)))
 
-    def test_uncomputable_latency_is_invalid_timing(self):
-        for name in ("missing-t2", "conflicting-t2", "negative", "clock-invalid", "clock-unknown"):
-            trial = self.trial(name, "notification")
-            self.command(trial, wall_elapsed=-100 if name == "negative" else 500)
-            clock = self.aux["runs"][trial["run_id"]]["clock"]
+    def test_uncomputable_latency_only_invalidates_the_sample(self):
+        reasons = {"missing-t2": "missing t2", "conflicting-t2": "missing t2",
+                   "clock-unknown": "clock unknown: controller", "clock-invalid": "clock invalid: controller"}
+        cases = [(name, late) for name in reasons for late in (False, True)]
+        for name, late in cases:
+            trial = self.trial(f"{name}-{late}", "notification")
+            self.command(trial, wall_elapsed=4000)
+            if late:
+                self.row(trial, "CONTROL_TIMEOUT", 6900, "trigger", "cmd", "TIMEOUT")
+            evidence = self.aux["runs"][trial["run_id"]]
             if name == "missing-t2":
-                self.rows["controller"] = [r for r in self.rows["controller"] if r["stage"] != "COMMAND_SENT"]
+                self.rows["controller"] = [r for r in self.rows["controller"]
+                                           if (r["run_id"], r["stage"]) != (trial["run_id"], "COMMAND_SENT")]
             elif name == "conflicting-t2":
                 self.row(trial, "COMMAND_SENT", 3010, "trigger", "cmd")
-            elif name == "clock-invalid":
-                clock["controller"] = False
             elif name == "clock-unknown":
-                del clock["controller"]
-        for record in self.result()[0]:
-            with self.subTest(case=record["trial_id"]):
-                self.assertEqual(record["outcome"], "other_unresolved")
-                self.assertIn("invalid timing", record["outcome_reason"])
-                self.assertIsNone(record["metrics"]["timely_confirmation_ms"]["value"])
+                del evidence["clock"]["controller"]
+            else:  # A known-invalid clock cannot link the fault to the command, so a trace is supplied.
+                evidence["clock"]["controller"] = False
+                evidence["fault_attribution"] = {"command_id": "cmd", "event_id": "trigger"}
+        records, summary = self.result()
+        for record, (name, late) in zip(records, cases):
+            with self.subTest(case=name, late=late):
+                self.assertEqual(record["outcome"], "late_success" if late else "timely_success")
+                self.assertIsNone(record["metrics"]["confirmation_ms"]["value"])
+                self.assertIn(f"invalid timing: {reasons[name]}", record["issues"])
+        e02 = summary["conditions"]["notification"]["metrics"]["timely_confirmation_ms"]
+        self.assertEqual((e02["n"], e02["eligible"]), (0, len(reasons)))
+        self.assertEqual(summary["acceptance"]["E02"]["computed_status"], "NOT_EVALUABLE")
+
+    def test_weaker_timing_evidence_cannot_hide_a_contradiction(self):
+        cases = [(name, clock) for name in ("over", "negative", "conflicting-t2", "detection-after-command")
+                 for clock in (None, False)]
+        for name, clock in cases:
+            trial = self.trial(f"{name}-{clock}", "notification")
+            self.command(trial, wall_elapsed={"over": 9000, "negative": -50, "conflicting-t2": 5005}.get(name, 500))
+            evidence = self.aux["runs"][trial["run_id"]]
+            evidence["fault_attribution"] = {"command_id": "cmd", "event_id": "trigger"}
+            evidence["clock"] = {"device": True, "cross_process": True}
+            if clock is False:
+                evidence["clock"]["controller"] = False
+            if name == "conflicting-t2":
+                self.row(trial, "COMMAND_SENT", 3010, "trigger", "cmd")  # 4995 ms: only one copy is over.
+            elif name == "detection-after-command":
+                self.rows["controller"][-3]["timestamp_ms"] = trial["admitted_at_ms"] + 3200
+        for record, (name, clock) in zip(self.result()[0], cases):
+            with self.subTest(case=name, clock=clock):
+                if name == "detection-after-command":  # Order on a known-invalid clock proves nothing.
+                    self.assertEqual(record["outcome"], "timely_success" if clock is False else "other_unresolved")
+                else:
+                    self.assertEqual(record["outcome"], "other_unresolved")
+                    self.assertIn("evidence inconsistency", record["outcome_reason"])
 
     def test_timeliness_never_joins_other_runs_or_commands(self):
         names = ("other-run-timeout", "other-command-timeout", "other-command-sent", "other-command-event",
@@ -326,12 +366,14 @@ class AnalysisTest(unittest.TestCase):
         records, _ = self.result(include_evidence=False)
         self.assertEqual(records[0]["outcome"], "other_unresolved")
         self.assertIn("clock unknown: device", records[0]["metrics"]["acquisition_ms"]["reason"])
-        self.assertIn("clock unknown: controller", records[0]["metrics"]["confirmation_ms"]["reason"])
+        self.assertIn("missing comparable fault-to-trigger", records[0]["outcome_reason"])
+        self.assertIsNone(records[0]["metrics"]["confirmation_ms"]["value"])
         self.aux["runs"][n["run_id"]]["clock"]["controller"] = False
         self.aux['runs'][n['run_id']]['fault_attribution'] = {'command_id': 'cmd', 'event_id': 'trigger'}
         records, summary = self.result()
-        self.assertEqual(records[0]["outcome"], "other_unresolved")
-        self.assertIn("invalid timing: clock invalid: controller", records[0]["outcome_reason"])
+        self.assertEqual(records[0]["outcome"], "timely_success")
+        self.assertIn("invalid timing: clock invalid: controller", records[0]["issues"])
+        self.assertIsNone(records[0]["metrics"]["timely_confirmation_ms"]["value"])
         self.assertIn("negative elapsed time", records[0]["metrics"]["acquisition_ms"]["reason"])
         self.assertEqual(summary["acceptance"]["E02"]["computed_status"], "NOT_EVALUABLE")
 
@@ -562,8 +604,8 @@ class AnalysisTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(row['outcome'], 'timely_success' if valid else 'other_unresolved')
                 self.assertEqual(row['metrics']['timely_confirmation_ms']['value'], 500 if valid else None)
-                if name.startswith('issuance'):  # Conflicting t2 already leaves the latency uncomputable.
-                    self.assertIn('invalid timing', row['outcome_reason'])
+                if name.startswith('issuance'):  # One t2 copy is after the confirmation.
+                    self.assertIn('negative t4 - t2', row['outcome_reason'])
                 elif not valid:
                     self.assertEqual(row['fault_attribution']['status'], 'invalid')
 
