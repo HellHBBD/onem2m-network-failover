@@ -22,7 +22,7 @@ Network_Controller (AE)
 ACP resources (six policies, one per CNT)
 ```
 
-每筆資料用 POST ty=4 建立 CIN；`con` 存放 UTF-8 JSON 序列化字串。A 提供實際 base URL、AE-ID 與角色配置，並依 [Python API 契約](contracts/python-api.md) 驗證 HTTP、oneM2M RSC 與 request ID。Resource name 不等於 AE-ID。初始化只在專案命名空間內比對已存在的資源、類型、歸屬與設定；一致則重用，不一致則停止並報告，不覆寫陌生資源。回呼驗證與事件表示依已驗證線路版本；接收後依 [安全與設定](security-config.md#callback-trust) 核對 CSE 資源。
+每筆資料用 POST ty=4 建立 CIN；`con` 存放 UTF-8 JSON 序列化字串。A 提供實際 base URL、AE-ID 與角色配置，並依 [Python API 契約](contracts/python-api.md) 驗證 HTTP、oneM2M RSC 與 request ID。每個 writer 對同一容器一次只建立一筆 CIN，前一個 CREATE 回傳或失敗後才送出下一個；重疊的 CREATE 會使 OM2M 的 CIN 計數（`cni`）永久錯誤。Resource name 不等於 AE-ID。初始化只在專案命名空間內比對已存在的資源、類型、歸屬與設定；一致則重用，不一致則停止並報告，不覆寫陌生資源。回呼驗證與事件表示依已驗證線路版本；接收後依 [安全與設定](security-config.md#callback-trust) 核對 CSE 資源。
 
 | CNT | Writer | Reader (business) | Subscription target |
 |---|---|---|---|
@@ -106,7 +106,7 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 | CONTROL_TIMEOUT | 5s 確認逾時 | controller |
 | CONTROL_FAILED | 確認失敗 | controller |
 
-`timestamp_ms` 為 UTC Unix epoch 整數毫秒；`event_id` 是觸發 Telemetry 的 ID（FAULT_INJECTED 可 null），`command_id` 在命令相關階段必填，前置階段為 null。控制命令相關的 event_id 必須等於 trigger_event_id。COMMAND_EXECUTED 只記 OK 或 FAILED；CONTROL_TIMEOUT 只表示未準時取得完整證據。重複通知不覆蓋首次 t0/t1/t2，重複命令不產生第二筆 COMMAND_EXECUTED。CONTROL_TIMEOUT 後的 CONTROL_CONFIRMED 為晚到；判定準時依 §9 的 monotonic deadline，時鐘跳變不得將晚到結果轉為準時。試驗歸類及統計依 [驗收計畫](ACCEPTANCE.md)。
+`timestamp_ms` 為 UTC Unix epoch 整數毫秒；`event_id` 是觸發 Telemetry 的 ID；FAULT_INJECTED 則為第一筆受故障影響的 Telemetry 的 ID，null 表示缺少此證據，使用端不得猜測。`command_id` 在命令相關階段必填，前置階段為 null。控制命令相關的 event_id 必須等於 trigger_event_id。COMMAND_EXECUTED 只記 OK 或 FAILED；CONTROL_TIMEOUT 只表示未準時取得完整證據。重複通知不覆蓋首次 t0/t1/t2，重複命令不產生第二筆 COMMAND_EXECUTED。CONTROL_TIMEOUT 後的 CONTROL_CONFIRMED 為晚到；判定準時依 §9 的 monotonic deadline，時鐘跳變不得將晚到結果轉為準時。試驗歸類及統計依 [驗收計畫](ACCEPTANCE.md)。
 
 For the comparison, acquisition latency is `t_acq − t0` for the same run/event: first Device telemetry POST attempt to first admission, including retrieval and queuing in both modes. `t1 − t0` is an optional Notification-only diagnostic and is not a comparison endpoint. Detection latency is `t_detect − t_fault`, where `t_fault` is actual Device fault onset, not scenario request time, and `t_detect` is the first matching post-onset `FAULT_DETECTED` in that run. B records each transition independently of fault-injection metadata and even if no command follows. B also identifies the first fault-affected telemetry Event ID in Device evidence keyed by Run ID, even if its POST fails. Confirmation latency is `t4 − t2` from first command POST attempt to the Controller's first complete consistent SUCCESS ACK and State decision; fault-to-confirmation is `t4 − t_fault`. Retain late and revoked confirmations as evidence and distinguish them in reporting. Assess timeliness by §9, not wall-clock subtraction. Both new measurement stages use `outcome=OK`, the observed Event ID, and `command_id=null`; neither invents a timestamp when evidence is missing.
 
