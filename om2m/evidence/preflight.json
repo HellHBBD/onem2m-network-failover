@@ -38,7 +38,7 @@
       "status": "PASS",
       "detail": {
         "instances": 12,
-        "ct_example_format": "20261225T034646,989",
+        "ct_example_format": "20261225T074441,905",
         "distinct_ct": 12
       }
     },
@@ -47,7 +47,7 @@
       "status": "PASS",
       "detail": {
         "instances": 1000,
-        "list_seconds": 0.222,
+        "list_seconds": 0.076,
         "mni_evicts_oldest": true
       }
     },
