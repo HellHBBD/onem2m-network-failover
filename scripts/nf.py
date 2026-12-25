@@ -50,6 +50,9 @@ CSE_SETTINGS = {
     # The default has one-second resolution, which makes /la and mni eviction pick an
     # arbitrary instance among those created within the same second.
     "org.eclipse.om2m.date.format": "yyyyMMdd'T'HHmmss,SSS",
+    # OM2M deletes a subscription after too many consecutive failed notifications. The shipped
+    # value of 3 does so at the fifth, so a short outage would stop notifications for good.
+    "org.eclipse.om2m.subscriptions.nbOfFailedNotificationsBeforeDeletion": "1000000",
 }
 
 

@@ -15,7 +15,7 @@
 | W18 comparative experiment and final submission | [Paired trials and reporting](ACCEPTANCE.md#mandatory-comparative-experiment); [delivery and demo checklist](ACCEPTANCE.md#final-delivery-and-demo) |
 | 本機設定範例 | [settings.example.json](../../config/settings.example.json)；實際環境由 A 驗證 |
 | 部署邊界、秘密與角色 | [安全與本機設定](security-config.md) |
-| Lab 版本、已觀測行為與整合門檻 | [OM2M preflight](platform-preflight.md) |
+| OM2M 版本、已觀測行為與整合門檻 | [OM2M preflight](platform-preflight.md) |
 | Dashboard development, integration CLI and comparative tools | [Contributor C guide](contributor-c.md) |
 
 `status.active_path` 來自設備狀態；`latest_telemetry.active_path` 可能是在切換前取樣，不可用來判定命令成功。量測 JSONL 的資料格式見 [measurement schema](contracts/schemas/measurement.schema.json)。共用契約變更應同步更新規格、schemas、fixtures 與使用端測試。
@@ -36,4 +36,4 @@ python tests/contract/validate_fixtures.py
 
 ## 第一個整合里程碑
 
-使用既有 Lab CSE，在專案專用資源完成一次 CIN CREATE、RETRIEVE、Subscription Verification 與 Notification；A、B 共同確認後開始實際串接。C 可先以 fixtures 製作 mock UI。協作以共同核准的 `main` 為基準，不在他人模組直接修改未協調的功能；不提交真實憑證、私人 Lab 資料、CSE 資料庫或完整編譯成果。
+使用[官方 OM2M 1.4.1](../../om2m/README.md#取得-om2m)，在專案專用資源完成一次 CIN CREATE、RETRIEVE、Subscription Verification 與 Notification；A、B 共同確認後開始實際串接。C 可先以 fixtures 製作 mock UI。協作以共同核准的 `main` 為基準，不在他人模組直接修改未協調的功能；不提交真實憑證、私人 Lab 資料、CSE 資料庫或完整編譯成果。
