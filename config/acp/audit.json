@@ -1,0 +1,31 @@
+{
+  "m2m:acp": {
+    "rn": "Network_ACP_audit",
+    "pv": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        },
+        {
+          "acor": [
+            "${CONTROLLER}"
+          ],
+          "acop": 35
+        }
+      ]
+    },
+    "pvs": {
+      "acr": [
+        {
+          "acor": [
+            "${ADMIN}"
+          ],
+          "acop": 63
+        }
+      ]
+    }
+  }
+}

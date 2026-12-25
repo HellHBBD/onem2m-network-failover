@@ -1,0 +1,157 @@
+{
+  "capabilities": {
+    "history": true,
+    "mbs": false,
+    "mia": false,
+    "vrq": true,
+    "notification": true,
+    "enc": false,
+    "exc": false
+  },
+  "checks": [
+    {
+      "check": "CSEBase RETRIEVE",
+      "status": "PASS",
+      "detail": {
+        "csi": "in-cse",
+        "rn": "in-name",
+        "srv": null
+      }
+    },
+    {
+      "check": "AE registration",
+      "status": "PASS",
+      "detail": "AE-ID follows the C-prefixed originator and is independent of the name"
+    },
+    {
+      "check": "AE registration is open",
+      "status": "INFO",
+      "detail": "an originator unknown to the CSE registered an AE without credentials"
+    },
+    {
+      "check": "empty container",
+      "status": "PASS",
+      "detail": "empty and missing containers are distinguishable"
+    },
+    {
+      "check": "retained history",
+      "status": "PASS",
+      "detail": {
+        "instances": 12,
+        "ct_example_format": "20261225T034646,989",
+        "distinct_ct": 12
+      }
+    },
+    {
+      "check": "mni=1000 full range",
+      "status": "PASS",
+      "detail": {
+        "instances": 1000,
+        "list_seconds": 0.222,
+        "mni_evicts_oldest": true
+      }
+    },
+    {
+      "check": "wire status",
+      "status": "PASS",
+      "detail": {
+        "http": 200,
+        "rsc": 2000,
+        "request_id": "matched whenever echoed"
+      }
+    },
+    {
+      "check": "mbs/mia accepted and read back",
+      "status": "PASS",
+      "detail": {
+        "mbs": 200,
+        "mia": 1
+      }
+    },
+    {
+      "check": "mbs enforced",
+      "status": "UNSUPPORTED",
+      "detail": "value is stored but instances beyond it are kept; mni still applies"
+    },
+    {
+      "check": "mia enforced",
+      "status": "UNSUPPORTED",
+      "detail": "value is stored but instances beyond it are kept; mni still applies"
+    },
+    {
+      "check": "subscription and notification",
+      "status": "PASS",
+      "detail": {
+        "verification_requests": 1,
+        "verification_shape": {
+          "m2m:sgn": {
+            "m2m:vrq": "bool",
+            "m2m:sud": "bool"
+          }
+        },
+        "event_shape": {
+          "m2m:sgn": {
+            "m2m:nev": {
+              "m2m:rep": {
+                "m2m:cin": {
+                  "rn": "str",
+                  "ty": "int",
+                  "ri": "str",
+                  "pi": "str",
+                  "ct": "str",
+                  "lt": "str",
+                  "st": "int",
+                  "cnf": "str",
+                  "cs": "int",
+                  "con": "str"
+                }
+              },
+              "m2m:rss": "int"
+            },
+            "m2m:sud": "bool",
+            "m2m:sur": "str"
+          }
+        }
+      }
+    },
+    {
+      "check": "notification origin",
+      "status": "PASS",
+      "detail": "notifications carry no project identity"
+    },
+    {
+      "check": "unreachable callback refused",
+      "status": "PASS",
+      "detail": "rejected (http=500, rsc=5204)"
+    },
+    {
+      "check": "enc support",
+      "status": "UNSUPPORTED",
+      "detail": {
+        "read_back": null,
+        "effect_observed": false
+      }
+    },
+    {
+      "check": "exc support",
+      "status": "UNSUPPORTED",
+      "detail": {
+        "read_back": null,
+        "effect_observed": false
+      }
+    },
+    {
+      "check": "failed notification handling",
+      "status": "PASS",
+      "detail": {
+        "subscription_deleted": false,
+        "after_failed_notifications": null
+      }
+    },
+    {
+      "check": "scratch cleanup",
+      "status": "PASS",
+      "detail": "temporary AE removed"
+    }
+  ]
+}
