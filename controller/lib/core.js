@@ -326,10 +326,8 @@ class ControllerCore {
   periodic(gen = this.generation) {
     if (!this._alive(gen)) return;
     this.probePeer(gen);
-    this.queue.run(() => {
-      if (!this._alive(gen)) return;
-      if (this.run.detector.expire(this.clock.nowMs())) this._afterCountChange();
-    });
+    // Not queued, like the deadline: a slow CSE query must not delay the freshness rule (§4).
+    if (this.run.detector.expire(this.clock.nowMs())) this._afterCountChange();
     if (this.mode === 'polling') this.pollTelemetry(gen);
   }
 
@@ -647,20 +645,20 @@ class ControllerCore {
     this._later(Math.max(1, left + 1), () => this._onDeadline(gen));
   }
 
+  /** Decides at once (§9). Only the reconciliation queries wait behind other CSE queries. */
   _onDeadline(gen) {
-    return this.queue.run(async () => {
-      if (!this._alive(gen)) return;
-      const events = this.run.reconciler.tick(this.clock.monoMs());
-      this._handleControlEvents(events);
-      if (this.run.reconciler.status === 'PENDING') this._armDeadline(gen); // fired at or before 5 s
-      if (events.some((e) => e.type === 'TIMEOUT')) await this._reconcileRound(gen, 1);
-    });
+    if (!this._alive(gen)) return;
+    const events = this.run.reconciler.tick(this.clock.monoMs());
+    this._handleControlEvents(events);
+    if (this.run.reconciler.status === 'PENDING') this._armDeadline(gen); // fired at or before 5 s
+    if (events.some((e) => e.type === 'TIMEOUT')) this.queue.run(() => this._reconcileRound(gen, 1));
   }
 
   async _reconcileRound(gen, round) {
     if (!this._alive(gen)) return;
     const run = this.run;
     const rc = run.reconciler;
+    if (rc.resolved || rc.conflicted) return; // settled by a query that was already on its way
     try {
       const acks = await this.cse.listCins('acknowledgements', this.s.mni.acknowledgements,
         this._ctx('reconciliation'));
