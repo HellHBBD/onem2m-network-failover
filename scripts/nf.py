@@ -8,6 +8,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +29,9 @@ from om2m.settings import (ConfigError, ROLES, load_env_file, load_identities,  
 RUNTIME = ROOT / "runtime" / "platform"
 CAPABILITIES = RUNTIME / "capabilities.json"
 MARKER = "nf-prepared"
+MARKER_TEXT = "dedicated copy made by scripts/nf.py, format 2\n"
+COAP_BUNDLE = "org.eclipse.om2m.binding.coap"
+COAP_PORT = 5683
 STOP_FILE = RUNTIME / "stop"
 DEFAULT_ENV = ROOT / "config" / "secrets" / "platform.env"
 SECRET_NAMES = [f"OM2M_{r}_{s}" for r in ROLES for s in ("ORIGINATOR", "AUTH_HEADERS")] + [
@@ -44,6 +48,10 @@ CSE_SETTINGS = {
 
 class OperationError(Exception):
     pass
+
+
+class Interrupted(KeyboardInterrupt):
+    """SIGTERM or SIGHUP, handled like Ctrl+C."""
 
 
 # Environment and CSE preparation ------------------------------------------------
@@ -99,6 +107,48 @@ def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace(":", "\\:").replace("=", "\\=")
 
 
+def write_config(home: Path, values: dict) -> None:
+    path = home / "configuration" / "config.ini"
+    text = edit_config_ini(path.read_text(encoding="utf-8", errors="surrogateescape"), values)
+    path.write_text(text, encoding="utf-8", errors="surrogateescape")
+
+
+def remove_coap(home: Path) -> bool:
+    """Take the unused CoAP binding out of a prepared copy: it listens on all interfaces."""
+    jars = list((home / "plugins").glob(COAP_BUNDLE + "_*.jar"))
+    config = home / "configuration" / "config.ini"
+    text = config.read_text(encoding="utf-8", errors="surrogateescape")
+    changed = re.sub(r"(?m)^(osgi\.bundles\s*=)(.*)$", lambda m: m.group(1) + ",".join(
+        entry for entry in m.group(2).split(",") if COAP_BUNDLE not in entry), text)
+    config.write_text(changed, encoding="utf-8", errors="surrogateescape")
+    listing = home / "configuration" / "org.eclipse.equinox.simpleconfigurator" / "bundles.info"
+    if listing.is_file():
+        lines = listing.read_text(encoding="utf-8").splitlines(keepends=True)
+        listing.write_text("".join(x for x in lines if not x.startswith(COAP_BUNDLE + ",")),
+                           encoding="utf-8")
+    for jar in jars:
+        jar.unlink()
+    return bool(jars)
+
+
+def bootstrap(home: Path, settings: dict, identities: dict, timeout: float) -> None:
+    """Create the CSE database as the administrator, then take that identity out of the CSE.
+
+    OM2M sends adminRequestingEntity as the originator of notifications, so while it holds
+    the administrator identity every subscriber receives it. The identity is only needed
+    once, when the database and its acp_admin policy are created.
+    """
+    platform = Provisioner(settings, identities, load_limits())
+    children = [launch("cse-prepare", cse_command(home), role_env("CSE"), home)]
+    try:
+        wait_for("CSE", lambda: platform.admin.get_resource(""), timeout, children)
+        platform.harden_builtin()
+    finally:
+        shut_down(children)
+    write_config(home, {
+        "org.eclipse.om2m.adminRequestingEntity": "notifier-" + secrets.token_hex(16)})
+
+
 def cmd_prepare_cse(args):
     source, target = args.source.resolve(), args.target.resolve()
     config = source / "configuration" / "config.ini"
@@ -106,18 +156,36 @@ def cmd_prepare_cse(args):
         raise OperationError("--from must be an OM2M in-cse folder with configuration/ and plugins/")
     if target.exists():
         raise OperationError(f"{target} already exists; choose another --to or remove it yourself")
-    identities = load_identities()
-    # The source stays untouched, and its database is never carried over.
-    shutil.copytree(source, target, ignore=lambda folder, names: [
-        n for n in names if Path(folder) == source and n in ("database", "logs", "log")])
-    values = {**CSE_SETTINGS,
-              "org.eclipse.om2m.adminRequestingEntity": identities["ADMIN"].originator,
-              "org.eclipse.om2m.guestRequestingEntity": "disabled-" + secrets.token_hex(16),
-              "org.eclipse.equinox.http.jetty.http.port": str(args.port)}
-    path = target / "configuration" / "config.ini"
-    path.write_text(edit_config_ini(path.read_text(encoding="utf-8", errors="surrogateescape"),
-                                    values), encoding="utf-8", errors="surrogateescape")
-    (target / MARKER).write_text("dedicated copy made by scripts/nf.py\n", encoding="utf-8")
+    identities, settings = load_identities(), load_settings()
+    url = urlsplit(settings["cse_base_url"])
+    if (url.port or 80) != args.port:
+        raise ConfigError(f"cse_base_url does not use --port {args.port}")
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex((url.hostname, args.port)) == 0:
+            raise OperationError(f"port {args.port} is in use; stop that program first")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.mkdir(mode=0o700)  # config.ini, the database and OM2M's own log hold identities
+    try:
+        # The source stays untouched, and its database and logs are never carried over.
+        shutil.copytree(source, target, dirs_exist_ok=True, ignore=lambda folder, names: [
+            n for n in names if Path(folder) == source
+            and (n in ("database", "logs", "log") or re.search(r"\.(out|log)(\.\d+)?$", n))])
+        target.chmod(0o700)  # copytree copies the source folder's mode
+        (target / "configuration" / "config.ini").chmod(0o600)
+        write_config(target, {
+            **CSE_SETTINGS,
+            "org.eclipse.om2m.adminRequestingEntity": identities["ADMIN"].originator,
+            "org.eclipse.om2m.guestRequestingEntity": "disabled-" + secrets.token_hex(16),
+            "org.eclipse.equinox.http.jetty.http.port": str(args.port)})
+        if remove_coap(target):
+            print("removed the unused CoAP binding from the copy")
+        print("starting the copy once to create its database; this takes about 30 s")
+        bootstrap(target, settings, identities, args.timeout)
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)  # created above, so nothing else is lost
+        raise
+    (target / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
     print(f"prepared {target}\nstart it with: python scripts/nf.py start --cse-home {target}")
 
 
@@ -197,14 +265,26 @@ def role_env(role: str) -> dict:
     return {k: v for k, v in os.environ.items() if k not in SECRET_NAMES or k in allowed}
 
 
+_SEPARATE = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+             else {"start_new_session": True})
+
+
 def launch(name: str, command, env: dict, cwd: Path):
     RUNTIME.mkdir(parents=True, exist_ok=True)
-    with open(RUNTIME / f"{name}.log", "ab") as log:
-        try:
+    # Logs can contain identities, and children write their own files: owner only.
+    previous = os.umask(0o077)
+    try:
+        path = RUNTIME / f"{name}.log"
+        with open(path, "ab") as log:
+            path.chmod(0o600)
+            # A separate session keeps Ctrl+C away from the children, so they are still
+            # running when they are asked to pause.
             process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=log, stderr=subprocess.STDOUT)
-        except OSError as exc:
-            raise OperationError(f"cannot launch {name}: {type(exc).__name__}") from None
+                                       stdout=log, stderr=subprocess.STDOUT, **_SEPARATE)
+    except OSError as exc:
+        raise OperationError(f"cannot launch {name}: {type(exc).__name__}") from None
+    finally:
+        os.umask(previous)
     print(f"launched {name}; log: runtime/platform/{name}.log")
     return name, process
 
@@ -317,9 +397,20 @@ def cmd_start(args):
         raise ConfigError("polling requires TEST_MODE=true")
     if test_mode == "true" and token("TEST_TOKEN") == internal:
         raise ConfigError("TEST_TOKEN and INTERNAL_TOKEN must differ")
+    if args.cse_home:
+        try:
+            marker = (args.cse_home / MARKER).read_text(encoding="utf-8")
+        except OSError:
+            marker = None
+        if marker not in (None, MARKER_TEXT):
+            raise OperationError("this CSE copy was prepared by an older version and its "
+                                 "administrator identity may be known to subscribers; create new "
+                                 "identities with nf.py env and a new copy with prepare-cse")
     STOP_FILE.unlink(missing_ok=True)
     services = {"controller": settings["controller_url"], "device": settings["device_url"]}
     children = []
+    running = False  # from the start request until this command hands over or pauses
+    old_handlers = catch_signals()
     try:
         if args.cse_home:
             home = args.cse_home.resolve()
@@ -340,6 +431,7 @@ def cmd_start(args):
             raise OperationError("a run is already active; run the stop command first")
         print("\n".join(platform.subscribe(mode, capabilities())))
         # Control starts only after every required subscription has been verified.
+        running = True
         result = call("POST", services["controller"] + "/internal/run/start", internal, 30)
         run_id = result.get("run_id")
         if result.get("ready") is not True or not run_id:
@@ -348,20 +440,43 @@ def cmd_start(args):
             health = call("GET", origin + "/healthz", timeout=1)
             if health.get("run_ready") is not True or health.get("run_id") != run_id:
                 raise OperationError(f"{name} is not ready on the new run")
-        print(f"ready: run_id={run_id} mode={mode} test_mode={test_mode}")
+        print(f"ready: run_id={run_id} mode={mode} test_mode={test_mode}", flush=True)
         if children:
-            print("press Ctrl+C, or run the stop command, to stop")
+            print("press Ctrl+C, or run the stop command, to stop", flush=True)
             while not STOP_FILE.exists():
                 for name, process in children:
                     if process.poll() is not None:
                         raise OperationError(f"{name} exited with code {process.returncode}")
                 time.sleep(0.5)
-            pause_all(settings, internal)
+        else:
+            running = False  # the services were started elsewhere and keep running
     except KeyboardInterrupt:
-        pause_all(settings, internal)
+        print("interrupted", file=sys.stderr)
+        if not running:
+            raise OperationError("interrupted before the run started") from None
     finally:
+        # A second signal must not cut the shutdown short; every step below is bounded.
+        for number in old_handlers:
+            signal.signal(number, signal.SIG_IGN)
+        if running:
+            pause_all(settings, internal)
         shut_down(children)
         STOP_FILE.unlink(missing_ok=True)
+        for number, handler in old_handlers.items():
+            signal.signal(number, handler)
+
+
+def catch_signals() -> dict:
+    """Turn SIGTERM and SIGHUP (closed terminal) into the same orderly exit as Ctrl+C."""
+    def interrupt(number, frame):
+        raise Interrupted
+
+    previous = {signal.SIGINT: signal.getsignal(signal.SIGINT)}
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            previous[number] = signal.signal(number, interrupt)
+    return previous
 
 
 def cmd_stop(args):
@@ -408,12 +523,19 @@ def cmd_exposure(args):
                 if probe.connect_ex((address, port)) == 0:
                     exposed.append(f"{key} port {port}")
         print(f"{key}: {parts.scheme} port {port}")
+    for address in addresses:
+        # UDP gives no connection to test, but a failed bind shows that something listens.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.bind((address, COAP_PORT))
+            except OSError:
+                exposed.append(f"UDP port {COAP_PORT} (OM2M's CoAP default)")
     print("tested addresses: " + (", ".join(addresses) or "none"))
     if not addresses:
         raise OperationError("no non-loopback address to test from; result is inconclusive")
     if exposed:
         raise OperationError("reachable beyond loopback: " + ", ".join(sorted(set(exposed))))
-    print("no listed TCP port answers on a non-loopback address")
+    print(f"no listed TCP port, nor UDP {COAP_PORT}, is open on a non-loopback address")
 
 
 def main(argv=None) -> int:
@@ -433,6 +555,7 @@ def main(argv=None) -> int:
     sub.add_argument("--from", dest="source", type=Path, required=True)
     sub.add_argument("--to", dest="target", type=Path, default=ROOT / "runtime" / "om2m")
     sub.add_argument("--port", type=int, default=8080)
+    sub.add_argument("--timeout", type=float, default=120)
     sub = add("preflight", cmd_preflight, "measure CSE behaviour with temporary resources")
     sub.add_argument("--callback-host", default="127.0.0.1")
     add("init", cmd_init, "create or verify AE, CNT and ACP resources")

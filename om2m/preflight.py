@@ -18,6 +18,7 @@ class Receiver:
 
     def __init__(self, host: str = "127.0.0.1"):
         self.events: List[dict] = []
+        self.origins = set()  # X-M2M-Origin values; compared only, never reported
         self.status = 200
         receiver = self
 
@@ -28,6 +29,7 @@ class Receiver:
                     body = json.loads(raw)
                 except ValueError:
                     body = None
+                receiver.origins.add(self.headers.get("X-M2M-Origin"))
                 receiver.events.append(body)
                 self.send_response(receiver.status)
                 self.send_header("X-M2M-RSC", "2000" if receiver.status == 200 else "5000")
@@ -161,7 +163,7 @@ def run(provisioner: Provisioner, *, callback_host: str = "127.0.0.1") -> dict:
         attempt("mni=1000 full range", full_range)
 
         def echoed():
-            status, rsc, _, _ = helper._send("GET", scratch, helper._deadline())
+            status, rsc, _, _ = helper._send("wire_status", "GET", scratch, helper._deadline())
             return {"http": status, "rsc": rsc, "request_id": "matched whenever echoed"}
 
         attempt("wire status", echoed)
@@ -199,6 +201,16 @@ def run(provisioner: Provisioner, *, callback_host: str = "127.0.0.1") -> dict:
                     "event_shape": key_shape(receiver.events[verified])}
 
         capabilities["notification"] = attempt("subscription and notification", notification)
+
+        def origin():
+            leaked = [role for role, identity in provisioner.identities.items()
+                      if identity.originator in receiver.origins]
+            expect(not leaked, "notifications carry the identity of " + ", ".join(leaked)
+                   + "; prepare the CSE with nf.py prepare-cse")
+            return "notifications carry no project identity"
+
+        if capabilities["notification"]:
+            attempt("notification origin", origin)
 
         def unreachable():
             port = receiver.server.server_port

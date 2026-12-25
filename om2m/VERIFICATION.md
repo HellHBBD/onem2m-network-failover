@@ -46,6 +46,48 @@
 | `exposure` | 通過：從 WSL 的 172.31.196.149 無法連入 8080、1880、8001。1880 與 8001 當時是測試端點，接上 B 的服務後需重跑 |
 | 與 B、C 的實際服務整合 | 未在此環境執行 |
 
+## 修正 PR #3 review 後的重測（自行編譯的 1.4.1）
+
+日期：2026-12-25。Lab build 的事件通知會帶出 `adminRequestingEntity`，自行編譯的 1.4.1 則送出 `/in-cse`。為了重現 A-01，測試用的 build 將 `Notifier` 改成與 Lab 相同的行為；其他部分未修改。
+
+| 項目 | 結果 |
+|---|---|
+| A-01 | 修正前的 `prepare-cse`：預檢發現通知帶有管理員身分。修正後：通知不含任何專案身分，預檢全數通過 |
+| 安全檢核 | 134 項通過、5 項缺口、4 項平台不支援，沒有失敗 |
+| A-03 | 對執行中的 `start` 送出 SIGHUP：先暫停 Controller 與 Device，再停止兩者與 CSE，沒有殘留程序。SIGINT、SIGTERM 與健康檢查失敗由單元測試涵蓋 |
+| A-04 | 四個 writer 同時寫入 `audit` 後，`cni` 為 37，實際有 50 筆；`list_cins` 可讀回全部 50 筆 |
+| A-05 | `commands` 中有兩筆 malformed CIN 時，Device 仍可讀到有效命令 |
+| 與 B、C 整合 | F01、F14 為 PASS，F03 為 PARTIAL（尚缺權威證據）。B 的 Controller 使用暫時的 CSE adapter，不是 PR #2 的正式版本 |
+
+## 修正 PR #3 review 後的重測（Lab 的 OM2M）
+
+日期：2026-12-25；環境與上一次 Lab 測試相同，身分與 CSE 複本皆重新產生。B 的回呼仍以固定回應 HTTP 200 的測試端點代替。
+
+核心 bundle：`org.eclipse.om2m.core_1.1.0.20261117-0634.jar`，SHA-256 `93f878a0a5e28461329caccdefac0999f9b913f5f76ac0693a7e4606341927db`。
+
+| 項目 | 結果 |
+|---|---|
+| 單元測試 | 39 項通過（含 repository 安全測試 2 項） |
+| 預檢 | 沒有失敗；通知不含任何專案身分。原始輸出：[preflight.json](evidence/preflight.json) |
+| 安全檢核 | 134 項通過、5 項缺口、4 項平台不支援，沒有失敗。原始輸出：[security.json](evidence/security.json) |
+| 檔案權限 | `runtime/om2m` 為 0700，`config.ini` 與 `log.out` 為 0600 |
+| CoAP | bundle 已從複本移除，UDP 5683 沒有監聽 |
+| `exposure` | 通過：從 WSL 的 172.31.196.149 無法連入 8080、1880、8001；接上 B 的服務後需重跑 |
+| `log.out` | 含有通知的送出紀錄（26 筆），可作為 CSE 通知次數的來源 |
+| 與 B、C 的實際服務整合 | 未在此環境執行 |
+
+兩份原始輸出由測試腳本複製，複製前已確認不含任何角色身分或 token。
+
+## 規格對照
+
+OM2M 的核心版本不等於 oneM2M 規格版本，CSE 也沒有回報 `srv`，因此以下條文是對照用，不代表平台完整符合規格。
+
+| 項目 | 條文 |
+|---|---|
+| AE-ID、`<accessControlPolicy>`、`<AE>`、`<container>`、`<contentInstance>`、`<subscription>`、`<latest>` | [TS-0001 v1.13.1](https://cdn.standards.iteh.ai/samples/47609/649af692d438480aaadaaae974745d50/ETSI-TS-118-101-V1-1-0-2016-03-.pdf) §7.1.2、§9.6.2、§9.6.5、§9.6.6、§9.6.7、§9.6.8、§9.6.27 |
+| `acop` 數值、RSC、Notify 處理 | [TS-0004 v3.11.2](https://onem2m.org/images/files/deliverables/Release3/TS-0004_Service_Layer_Core_Protocol_V3_11_2.pdf) §6.3.4.2.29、§6.6、§7.3.3.9 |
+| HTTP 狀態碼對應、`X-M2M-Origin`、`X-M2M-RI`、`X-M2M-RSC` | [TS-0009](https://specifications.onem2m.org/ts/ts-0009/latest/6.4/) §6.3.2、§6.4.7、§6.4.8、§6.4.17 |
+
 ## 重現
 
 ```bash

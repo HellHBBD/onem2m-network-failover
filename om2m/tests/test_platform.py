@@ -1,7 +1,9 @@
 """Unit tests for A's modules: python -m unittest discover -s om2m/tests -t ."""
 import json
+import logging
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -76,6 +78,86 @@ class ClientTests(Base):
         self.device.create_cin("telemetry", {})
         self.cse.truncate = True
         self.fails("UNSUPPORTED", lambda: self.controller.list_cins("telemetry"))
+
+    def test_history_survives_lost_cni_updates(self):
+        for n in range(3):
+            self.device.create_cin("telemetry", {"n": n})
+        self.cse.lost_counts = 2  # what overlapping creates leave behind in OM2M
+        self.assertEqual(len(self.controller.list_cins("telemetry")), 3)
+
+    def test_one_malformed_cin_does_not_hide_the_others(self):
+        self.device.create_cin("telemetry", {"n": 1})
+        bad = [self.platform.admin.create("Network_Device/telemetry", 4,
+                                          {"m2m:cin": {"con": con}})["m2m:cin"]["ri"]
+               for con in ("[1]", "secret text", "")]
+        self.device.create_cin("telemetry", {"n": 2})
+        with self.assertLogs("om2m.client", logging.WARNING) as logs:
+            records = self.controller.list_cins("telemetry")
+        self.assertEqual({x["payload"]["n"] for x in records}, {1, 2})
+        text = "\n".join(logs.output)
+        self.assertTrue(all(ri in text for ri in bad))
+        self.assertNotIn("secret", text)
+
+    def test_malformed_cin_still_counts_as_present(self):
+        self.platform.admin.create("Network_Device/telemetry", 4, {"m2m:cin": {"con": "[]"}})
+        self.device.create_cin("telemetry", {})
+        self.cse.truncate = True
+        with self.assertLogs("om2m.client", logging.WARNING):
+            self.fails("UNSUPPORTED", lambda: self.controller.list_cins("telemetry"))
+
+    def test_malformed_latest_is_an_error(self):
+        self.device.create_cin("telemetry", {})
+        self.platform.admin.create("Network_Device/telemetry", 4, {"m2m:cin": {"con": "[]"}})
+        self.fails("DECODE", lambda: self.controller.get_latest("telemetry"))
+
+    def test_same_instant_is_ordered_by_resource_id(self):
+        for n in range(3):
+            self.device.create_cin("telemetry", {"n": n})
+        ids = ["/in-cse/cin-b", "/in-cse/cin-a", "/in-cse/cin-B"]
+        nodes = [node for path, node in self.cse.tree.items() if node["kind"] == "cin"]
+        for node, ri in zip(nodes, ids):
+            node["a"].update(ri=ri, ct="20260101T000000")
+        self.assertEqual([x["resource_id"] for x in self.controller.list_cins("telemetry")],
+                         sorted(ids))
+
+    def test_unexpected_rsc_is_an_error(self):
+        for rsc in ("4000", "", "x"):
+            self.cse.rsc = rsc
+            self.fails("RSC", lambda: self.controller.get_resource("Network_Device/telemetry"), 200)
+            self.fails("RSC", lambda: self.device.create_cin("telemetry", {}), 201)
+
+    def test_on_request_sees_every_attempt_and_nothing_secret(self):
+        seen = []
+        client = OM2MClient(base_url=self.cse.url, originator="CController-1",
+                            auth={"X-Secret": "hidden"}, on_request=seen.append)
+        self.assertIsNone(client.get_latest("telemetry"))
+        client.create_cin("audit", {"private": 1})
+        self.assertEqual([(x["method"], x["operation"], x["target"]) for x in seen],
+                         [("GET", "get_latest", "Network_Device/telemetry/la"),
+                          ("GET", "get_latest", "Network_Device/telemetry"),
+                          ("POST", "create_cin", "Network_Controller/audit")])
+        self.assertEqual(len({x["attempt_id"] for x in seen}), 3)
+        for item in seen:
+            self.assertEqual(set(item), {"attempt_id", "started_at_ms", "method", "operation",
+                                         "target"})
+            self.assertLess(abs(item["started_at_ms"] - time.time() * 1000), 5000)
+        for secret in ("CController-1", "hidden", "private"):
+            self.assertNotIn(secret, json.dumps(seen))
+        error = self.fails("HTTP", lambda: client.get_resource("nope"), 404)
+        self.assertEqual(error.request_id, seen[-1]["attempt_id"])
+
+    def test_on_request_failure_does_not_stop_the_request(self):
+        client = OM2MClient(base_url=self.cse.url, originator="CController-1",
+                            on_request=lambda attempt: 1 / 0)
+        with self.assertLogs("om2m.client", logging.WARNING):
+            self.assertIsNone(client.get_latest("telemetry"))
+
+    def test_on_request_is_not_called_when_nothing_is_sent(self):
+        seen = []
+        client = OM2MClient(base_url="http://127.0.0.1:1/cse", originator="x",
+                            on_request=seen.append)
+        self.fails("TRANSPORT", lambda: client.get_resource(""))
+        self.assertEqual(seen, [])
 
     def test_mismatched_request_id(self):
         self.cse.wrong_ri = True
@@ -205,6 +287,12 @@ class ProvisionTests(Base):
             self.assertEqual(policy_map(acp["pv"]), {"root-admin": 63, **expected[name]})
             self.assertEqual(policy_map(acp["pvs"]), {"root-admin": 63})
 
+    def test_preflight_rejects_notifications_with_the_administrator_identity(self):
+        self.cse.notify_origin = "root-admin"
+        failed = [c for c in run(self.platform)["checks"] if c["status"] == "FAIL"]
+        self.assertEqual([c["check"] for c in failed], ["notification origin"])
+        self.assertNotIn("root-admin", json.dumps(failed))
+
     def test_preflight_leaves_nothing_behind(self):
         report = run(self.platform)
         self.assertEqual([c for c in report["checks"] if c["status"] == "FAIL"], [])
@@ -242,7 +330,7 @@ class SettingsTests(unittest.TestCase):
 class FakeService:
     """Minimal B-side lifecycle endpoint for testing the start and stop order."""
 
-    def __init__(self, log, name, shared):
+    def __init__(self, log, name, shared, port=0):
         class Handler(BaseHTTPRequestHandler):
             def reply(self, status, body):
                 data = json.dumps(body).encode()
@@ -252,6 +340,8 @@ class FakeService:
                 self.wfile.write(data)
 
             def do_GET(self):
+                if shared.get("unhealthy") == name and shared["ready"]:
+                    return self.reply(503, {})
                 self.reply(200, {"callback_ready": True, "run_ready": shared["ready"],
                                  "run_id": "run-1" if shared["ready"] else None})
 
@@ -271,27 +361,56 @@ class FakeService:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
+PAUSES = [("controller", "/internal/run/pause"), ("device", "/internal/run/pause")]
+CHILD = """import signal, sys, time
+def note(number, frame):
+    with open(sys.argv[1], "a") as out:
+        out.write(signal.Signals(number).name + "\\n")
+    time.sleep(0.5)  # a pause sent only now would come too late
+    if number == signal.SIGTERM:
+        sys.exit(0)
+for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+    signal.signal(getattr(signal, name), note)
+open(sys.argv[1], "w").close()
+while True:
+    signal.pause()
+"""
+LAB_CONFIG = """osgi.bundles=reference\\:file\\:org.eclipse.om2m.binding.coap_1.1.0.jar@2\\:start,\
+reference\\:file\\:org.eclipse.om2m.core_1.1.0.jar@3\\:start
+org.eclipse.om2m.adminRequestingEntity=admin\\:admin
+"""
+
+
 class CommandTests(Base):
-    def nf(self, *args, **env):
+    def command(self, folder, args, env, url=None):
+        path = Path(folder) / "s.json"
+        path.write_text(json.dumps({"cse_base_url": url or self.cse.url,
+                                    "controller_url": self.controller.url,
+                                    "device_url": self.device.url}), encoding="utf-8")
+        return ([sys.executable, str(ROOT / "scripts/nf.py"), "--env-file", folder + "/none",
+                 *args], {"PATH": "/usr/bin:/bin", **ENV, "INTERNAL_TOKEN": "tok",
+                          "ONEM2M_SETTINGS_FILE": str(path), **env})
+
+    def nf(self, *args, url=None, **env):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "s.json"
-            path.write_text(json.dumps({"cse_base_url": self.cse.url,
-                                        "controller_url": self.controller.url,
-                                        "device_url": self.device.url}), encoding="utf-8")
-            return subprocess.run(
-                [sys.executable, str(ROOT / "scripts/nf.py"), "--env-file", folder + "/none",
-                 *args], capture_output=True, text=True, timeout=60,
-                env={"PATH": "/usr/bin", **ENV, "INTERNAL_TOKEN": "tok",
-                     "ONEM2M_SETTINGS_FILE": str(path), **env})
+            command, environment = self.command(folder, args, env, url)
+            return subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                  env=environment)
+
+    def nf_popen(self, folder, *args, url=None, **env):
+        command, environment = self.command(folder, args, env, url)
+        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=environment, start_new_session=True)
 
     def setUp(self):
         super().setUp()
-        self.log, shared = [], {"ready": False}
+        self.log, self.shared = [], {"ready": False}
+        shared = self.shared
         self.controller = FakeService(self.log, "controller", shared)
         self.device = FakeService(self.log, "device", shared)
         for service in (self.controller, self.device):
@@ -326,21 +445,155 @@ class CommandTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(("controller", "/notify/telemetry"), self.log)
 
-    def test_prepare_cse_leaves_the_source_unchanged(self):
+    def test_failed_health_check_after_start_pauses_both(self):
+        self.shared["unhealthy"] = "device"
+        self.assertEqual(self.nf("start").returncode, 1)
+        self.assertEqual(self.log[-3:], [("controller", "/internal/run/start"), *PAUSES])
+        self.assertFalse(self.shared["ready"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_every_signal_pauses_before_the_services_stop(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number), tempfile.TemporaryDirectory() as folder:
+                self.log.clear()
+                probe = Path(folder) / "child.py"
+                # Only the final SIGTERM from start itself may reach the child.
+                probe.write_text(CHILD, encoding="utf-8")
+                out = Path(folder) / "child.log"
+                process = self.nf_popen(folder, "start", "--device-cmd",
+                                        f"{sys.executable} {probe} {out}")
+                try:
+                    while "press Ctrl+C" not in process.stdout.readline():
+                        self.assertIsNone(process.poll())
+                    while not out.exists():
+                        time.sleep(0.02)
+                    # As a terminal does: the signal goes to the whole process group.
+                    os.killpg(process.pid, number)
+                    self.assertEqual(process.wait(30), 0, process.stderr.read())
+                finally:
+                    process.kill()
+                    process.wait()
+                    process.stdout.close()
+                    process.stderr.close()
+                self.assertEqual(self.log[-2:], PAUSES)
+                self.assertEqual(out.read_text(), "SIGTERM\n")
+
+    def test_each_process_gets_only_its_own_secrets(self):
         with tempfile.TemporaryDirectory() as folder:
-            source, target = Path(folder) / "lab", Path(folder) / "copy"
-            for name in ("configuration", "plugins", "database"):
-                (source / name).mkdir(parents=True)
-            original = "a=b\norg.eclipse.om2m.adminRequestingEntity=admin\\:admin\n"
-            (source / "configuration/config.ini").write_text(original)
-            env = {"OM2M_ADMIN_ORIGINATOR": "root:secret"}
-            result = self.nf("prepare-cse", "--from", str(source), "--to", str(target), **env)
+            script = Path(folder) / "env.py"
+            script.write_text("import json, os, sys, time\n"
+                              "json.dump(dict(os.environ), open(sys.argv[1] + '.tmp', 'w'))\n"
+                              "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\ntime.sleep(60)\n",
+                              encoding="utf-8")
+            files = {role: Path(folder) / role for role in ("device", "controller")}
+            process = self.nf_popen(
+                folder, "start", *(x for role, path in files.items() for x in (
+                    f"--{role}-cmd", f"{sys.executable} {script} {path}")),
+                TEST_MODE="true", TEST_TOKEN="test-secret")
+            try:
+                while "press Ctrl+C" not in process.stdout.readline():
+                    self.assertIsNone(process.poll())
+                deadline = time.monotonic() + 10
+                while not all(p.exists() for p in files.values()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                got = {role: json.loads(path.read_text()) for role, path in files.items()}
+            finally:
+                process.terminate()
+                process.communicate(timeout=30)
+        names = {name for name in [*ENV, "INTERNAL_TOKEN", "TEST_TOKEN"]}
+        self.assertEqual(names & set(got["device"]), {"OM2M_DEVICE_ORIGINATOR", "INTERNAL_TOKEN"})
+        self.assertEqual(names & set(got["controller"]),
+                         {"OM2M_CONTROLLER_ORIGINATOR", "INTERNAL_TOKEN", "TEST_TOKEN"})
+
+    def lab(self, folder):
+        """An OM2M folder with the parts that prepare-cse handles."""
+        source = Path(folder) / "lab"
+        for name in ("configuration/org.eclipse.equinox.simpleconfigurator", "plugins",
+                     "database"):
+            (source / name).mkdir(parents=True)
+        (source / "log.out").write_text("old originators")
+        (source / "configuration/config.ini").write_text(LAB_CONFIG)
+        (source / "configuration/org.eclipse.equinox.simpleconfigurator/bundles.info").write_text(
+            "org.eclipse.om2m.binding.coap,1.1.0,plugins/org.eclipse.om2m.binding.coap_1.1.0.jar,"
+            "2,true\norg.eclipse.om2m.core,1.1.0,plugins/org.eclipse.om2m.core_1.1.0.jar,3,true\n")
+        for name in ("equinox.launcher", "om2m.binding.coap", "om2m.core"):
+            (source / f"plugins/org.eclipse.{name}_1.1.0.jar").touch()
+        java = Path(folder) / "java"
+        java.write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" '
+                        "-m om2m.tests.fake_java\n")
+        java.chmod(0o755)
+        return source, java
+
+    def files(self, folder):
+        return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX launcher and file modes")
+    def test_prepared_cse_never_sends_the_administrator_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, java = self.lab(folder)
+            target = Path(folder) / "copy"
+            original = self.files(source)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            url = f"http://127.0.0.1:{port}/~/in-cse/in-name"
+            env = {"OM2M_JAVA": str(java), "OM2M_ADMIN_ORIGINATOR": "root:secret"}
+            result = self.nf("prepare-cse", "--from", str(source), "--to", str(target),
+                             "--port", str(port), url=url, **env)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.files(source), original)
+
             text = (target / "configuration/config.ini").read_text()
-            self.assertIn("adminRequestingEntity=root\\:secret\n", text)
-            self.assertNotIn("admin\\:admin", text)
-            self.assertFalse((target / "database").exists())
-            self.assertEqual((source / "configuration/config.ini").read_text(), original)
+            self.assertIn("adminRequestingEntity=notifier-", text)
+            for gone in ("admin\\:admin", "root\\:secret", "binding.coap"):
+                self.assertNotIn(gone, text)
+            self.assertIn("org.eclipse.om2m.core", text)
+            self.assertNotIn("coap", (target / "configuration/org.eclipse.equinox"
+                                      ".simpleconfigurator/bundles.info").read_text())
+            self.assertEqual([p.name for p in (target / "plugins").glob("*coap*")], [])
+            self.assertNotIn("old originators", (target / "log.out").read_text())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            for private in ("configuration/config.ini", "log.out", "database/tree.json"):
+                self.assertEqual((target / private).stat().st_mode & 0o077, 0, private)
+
+            process = self.nf_popen(folder, "start", "--cse-home", str(target), url=url, **env)
+            try:
+                while "press Ctrl+C" not in process.stdout.readline():
+                    self.assertIsNone(process.poll(), "start failed")
+                platform = Provisioner(
+                    make_settings(url, self.receiver.url.rsplit("/notify", 1)[0]),
+                    load_identities({**ENV, **env}), load_limits())
+                self.assertEqual(platform.builtin_extras(), [])
+                platform.client("VIEWER").create_subscription("telemetry", "spy",
+                                                              self.receiver.url)
+                platform.client("DEVICE").create_cin("telemetry", {})
+                self.assertTrue(self.receiver.wait(2))
+                self.assertEqual(len(self.receiver.origins), 1)
+                stolen = AdminClient(base_url=url, originator=self.receiver.origins.pop())
+                self.fails("HTTP", lambda: stolen.create_cin("commands", {}), 403)
+                self.fails("HTTP", lambda: stolen.get_resource("Network_ACP_commands"), 403)
+            finally:
+                process.terminate()
+                process.communicate(timeout=30)
+
+            (target / "nf-prepared").write_text("dedicated copy made by scripts/nf.py\n")
+            result = self.nf("start", "--cse-home", str(target), url=url, **env)
+            self.assertIn("older version", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX launcher")
+    def test_prepare_cse_removes_a_failed_copy_and_refuses_a_busy_port(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, java = self.lab(folder)
+            target = Path(folder) / "copy"
+            port = self.cse.server.server_port
+            args = ("prepare-cse", "--from", str(source), "--to", str(target), "--port", str(port))
+            self.assertIn("in use", self.nf(*args).stderr)
+            self.assertIn("does not use", self.nf(*args[:-1], "1").stderr)
+            java.write_text("#!/bin/sh\nexit 3\n")
+            self.cse.close()
+            result = self.nf(*args, OM2M_JAVA=str(java))
+            self.assertIn("exited with code 3", result.stderr)
+            self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

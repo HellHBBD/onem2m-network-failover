@@ -18,15 +18,19 @@ BASE = "/~/in-cse/in-name"
 
 
 class FakeCSE:
-    def __init__(self, admin="root-admin"):
+    def __init__(self, admin="root-admin", *, port=0, notify_origin="/in-cse", tree=None,
+                 saved=None):
         self.lock = threading.RLock()
         self.ids = itertools.count(1)
         self.failures = {}
         self.enc_support = False
         self.truncate = False
         self.wrong_ri = False
+        self.lost_counts = 0  # cni updates lost by overlapping creates
+        self.rsc = None  # overrides X-M2M-RSC
+        self.notify_origin, self.saved = notify_origin, saved
         full = {"acr": [{"acor": [admin], "acop": 63}]}
-        self.tree = {
+        self.tree = tree or {
             "": {"kind": "cb", "a": {"ri": "/in-cse", "rn": "in-name", "csi": "/in-cse",
                                      "acpi": ["/in-cse/acp-0"]}},
             "acp_admin": {"kind": "acp", "a": {"ri": "/in-cse/acp-0", "rn": "acp_admin",
@@ -44,7 +48,7 @@ class FakeCSE:
                     status, rsc, body = reply.args
                 data = b"" if body is None else json.dumps(body).encode()
                 self.send_response(status)
-                self.send_header("X-M2M-RSC", str(rsc))
+                self.send_header("X-M2M-RSC", str(rsc if cse.rsc is None else cse.rsc))
                 self.send_header("X-M2M-RI", "other" if cse.wrong_ri
                                  else self.headers.get("X-M2M-RI", ""))
                 self.send_header("Content-Length", str(len(data)))
@@ -56,9 +60,11 @@ class FakeCSE:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}{BASE}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        if saved:
+            saved(self.tree)
 
     def close(self):
         self.server.shutdown()
@@ -83,7 +89,7 @@ class FakeCSE:
     def view(self, path, node):
         attributes = dict(node["a"])
         if node["kind"] == "cnt":
-            attributes["cni"] = len(self.kids(path, "cin"))
+            attributes["cni"] = len(self.kids(path, "cin")) - self.lost_counts
         return attributes
 
     def handle(self, method, target, headers, raw):
@@ -108,7 +114,9 @@ class FakeCSE:
             guard = node
             if node["kind"] in ("cin", "sub"):
                 guard = self.tree[path.rsplit("/", 1)[0]]
-            if not open_registration and not self.allowed(guard, origin, BITS[method]):
+            # OM2M asks only for RETRIEVE before it accepts a subscription.
+            bit = BITS["GET"] if kind == "sub" else BITS[method]
+            if not open_registration and not self.allowed(guard, origin, bit):
                 raise Reply(403, 4103, None)
             if method == "GET":
                 if latest:
@@ -132,6 +140,8 @@ class FakeCSE:
                 if node["kind"] == "cin":
                     raise Reply(405, 4005, None)
                 node["a"].update(json.loads(raw)["m2m:" + node["kind"]])
+                if self.saved:
+                    self.saved(self.tree)
                 return 200, 2004, {"m2m:" + node["kind"]: node["a"]}
             return self.create(path, node, kind, origin, json.loads(raw)["m2m:" + kind])
 
@@ -170,10 +180,10 @@ class FakeCSE:
             if self.failures[key] > 3:
                 self.tree.pop(path, None)
 
-    @staticmethod
-    def post(url, body):
+    def post(self, url, body):
         request = urllib.request.Request(url, json.dumps(body).encode(),
-                                         {"Content-Type": "application/json"})
+                                         {"Content-Type": "application/json",
+                                          "X-M2M-Origin": self.notify_origin})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=3) as response:

@@ -27,16 +27,16 @@ class AdminClient(OM2MClient):
     """Adds the management operations that runtime roles must not have."""
 
     def create(self, parent: str, resource_type: int, body: dict) -> dict:
-        return self._call("POST", self._check_path(parent), self._deadline(),
+        return self._call("create", "POST", self._check_path(parent), self._deadline(),
                           resource_type=resource_type, body=body)[0]
 
     def update(self, path: str, body: dict) -> dict:
-        return self._call("PUT", self._check_path(path), self._deadline(), body=body)[0]
+        return self._call("update", "PUT", self._check_path(path), self._deadline(), body=body)[0]
 
     def delete(self, path: str) -> None:
         if not path:
             raise ValueError("refusing to delete CSEBase")
-        self._call("DELETE", self._check_path(path), self._deadline())
+        self._call("delete", "DELETE", self._check_path(path), self._deadline())
 
     def find(self, path: str) -> Optional[dict]:
         try:
@@ -48,7 +48,8 @@ class AdminClient(OM2MClient):
 
     def tree(self, path: str) -> dict:
         """Return a resource with its direct children embedded."""
-        return self._call("GET", self._check_path(path), self._deadline(), query="rcn=4")[0]
+        return self._call("tree", "GET", self._check_path(path), self._deadline(),
+                          query="rcn=4")[0]
 
 
 def acp_name(container: str) -> str:
