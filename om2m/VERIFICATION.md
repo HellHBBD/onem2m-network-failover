@@ -2,6 +2,26 @@
 
 專案使用 Eclipse 官方發行的 OM2M 1.4.1；[`evidence/`](evidence/) 只保留該版本的原始輸出。其餘各節是先前以自行編譯或課程 Lab build 進行的測試，保留作為歷史紀錄；Lab build 帶有 Lab 5 講義對 `Notifier.java` 的兩處修改（`1.1.0.20261117-0634` 係由實測行為判斷），因此通知來源身分與訂閱刪除行為和官方發行檔不同。
 
+## 結果（官方發行的 1.4.1）
+
+- 日期：2026-12-25；commit `cae2081`；Linux、OpenJDK 1.8.0_514、Python 3.14.10、Node.js 26.15.1、Node-RED 5.0.12，全部服務在同一主機的隔離 network namespace。
+- OM2M：Eclipse 官方 zip，IN-CSE build `1.1.0.20210212-1040`；下載來源與 checksum 見 [README](README.md#取得-om2m)。以 `prepare-cse` 準備，未手動修改設定。
+- 預檢、安全檢核與通知失敗測試的兩個回呼以固定回應的測試端點代替；完整流程使用 B 的正式 Device 與 Controller。
+
+| 項目 | 結果 |
+|---|---|
+| `prepare-cse` | 複本的失敗上限為 1000000；來源資料夾仍為 3，內容未變更 |
+| 預檢 | 12 項通過、4 項平台不支援（`mbs`、`mia`、`enc`、`exc`）、1 項資訊，沒有失敗。原始輸出：[preflight.json](evidence/preflight.json) |
+| 安全檢核 | 134 項通過、8 項缺口、4 項平台不支援、6 項資訊，沒有失敗。原始輸出：[security.json](evidence/security.json) |
+| `exposure` | 通過：從 namespace 內的非 loopback 位址無法連入 8080、1880、8001，UDP 5683 沒有監聽。未從另一台主機測試 |
+| 通知來源身分 | 驗證請求與事件皆為 `/in-cse`，不含任何專案身分。以它建立命令、讀取 `telemetry` 與 `audit`、修改專案 ACP 與 `acp_admin`、刪除訂閱，皆為 HTTP 403 |
+| 通知失敗處置 | 連續 24 次失敗（12 次 HTTP 500、12 次拒絕連線）後訂閱仍存在，恢復後收到下一則事件。另將複本改回出廠值 3 對照：第 5 次失敗時刪除訂閱 |
+| 完整流程（Notification） | F01 為 PASS。F03 由注入 PERSISTENT 至 SUCCESS，路徑切換為 B；CSE 中各有一筆對應的命令、SUCCESS ACK 與 B 狀態，稽核紀錄相符。C 的工具將 F03 標為 PARTIAL，因為它無法自行取得 CSE 端的證據 |
+
+未在此 build 驗證：其他故障情境、長時間執行、20 組配對實驗，以及 Windows、macOS、WSL 與 Java 8 以外的版本。Polling 模式在加入上限設定前的 commit `d846259` 以手動設定的相同上限執行一次，由故障至 SUCCESS，未在 `cae2081` 重跑。
+
+已知問題：以 wrapper script 啟動的 Controller 在 `start` 結束後可能繼續執行（A-11），尚未修正。
+
 ## 環境（自行編譯的 1.4.1）
 
 - 日期：2026-12-22；Linux、OpenJDK 8、Python 3.13，全部服務在同一主機的 loopback。
