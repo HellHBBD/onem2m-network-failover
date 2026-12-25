@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -570,6 +571,7 @@ class CommandTests(Base):
 
             text = (target / "configuration/config.ini").read_text()
             self.assertIn("adminRequestingEntity=notifier-", text)
+            self.assertEqual(self.failure_limits(text), ["1000000"])  # absent from the source
             for gone in ("admin\\:admin", "root\\:secret", "binding.coap"):
                 self.assertNotIn(gone, text)
             self.assertIn("org.eclipse.om2m.core", text)
@@ -608,6 +610,30 @@ class CommandTests(Base):
             (target / "nf-prepared").write_text("dedicated copy made by scripts/nf.py\n")
             result = self.nf("start", "--cse-home", str(target), url=url, **env)
             self.assertIn("older version", result.stderr)
+
+    def failure_limits(self, text):
+        return re.findall(r"(?m)^org\.eclipse\.om2m\.subscriptions\."
+                          r"nbOfFailedNotificationsBeforeDeletion=(.*)$", text)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX launcher")
+    def test_prepare_cse_raises_a_shipped_failure_limit_in_the_copy_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, java = self.lab(folder)
+            target = Path(folder) / "copy"
+            config = source / "configuration/config.ini"
+            config.write_text(LAB_CONFIG + "org.eclipse.om2m.subscriptions."
+                              "nbOfFailedNotificationsBeforeDeletion=3\n")
+            original = self.files(source)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            result = self.nf("prepare-cse", "--from", str(source), "--to", str(target),
+                             "--port", str(port), url=f"http://127.0.0.1:{port}/~/in-cse/in-name",
+                             OM2M_JAVA=str(java))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.files(source), original)
+            text = (target / "configuration/config.ini").read_text()
+            self.assertEqual(self.failure_limits(text), ["1000000"])
 
     @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_interrupted_prepare_stops_the_cse_and_leaves_no_usable_copy(self):

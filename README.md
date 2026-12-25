@@ -13,6 +13,8 @@
 
 ## 專案狀態與驗證
 
-目前已整理出待團隊審核的契約，尚未實作應用服務。[離線驗證](docs/development/README.md#離線驗證)檢查契約及合成範例；[平台預檢](docs/development/platform-preflight.md)記錄 OM2M 整合門檻。功能、安全與效能驗收待系統整合後進行。
+Device Agent、Controller、Dashboard 與 OM2M 平台工具皆已實作，並已在官方 OM2M 1.4.1 上完成故障切換的整合測試；完整的功能、安全與效能驗收仍待進行。[離線驗證](docs/development/README.md#離線驗證)檢查契約及合成範例；[平台預檢](docs/development/platform-preflight.md)記錄 OM2M 整合門檻。
+
+所有成員使用同一份 Eclipse 官方發行的 OM2M 1.4.1。下載、checksum 核對與啟動步驟見 [om2m/README.md](om2m/README.md#取得-om2m)。
 
 開發規格、分工與驗收方式請見[開發文件索引](docs/development/README.md)。[正式交付清單](docs/development/ACCEPTANCE.md#final-delivery-and-demo)列出實作、實驗及展示證據。

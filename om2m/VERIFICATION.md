@@ -1,6 +1,8 @@
 # 平台實測紀錄
 
-## 環境
+專案使用 Eclipse 官方發行的 OM2M 1.4.1；[`evidence/`](evidence/) 只保留該版本的原始輸出。其餘各節是先前以自行編譯或課程 Lab build 進行的測試，保留作為歷史紀錄；Lab build 帶有 Lab 5 講義對 `Notifier.java` 的兩處修改（`1.1.0.20261117-0634` 係由實測行為判斷），因此通知來源身分與訂閱刪除行為和官方發行檔不同。
+
+## 環境（自行編譯的 1.4.1）
 
 - 日期：2026-12-22；Linux、OpenJDK 8、Python 3.13，全部服務在同一主機的 loopback。
 - OM2M：官方 `1.4.1` tag 的核心、HTTP binding、JAXB 與 H2 persistence 模組，由原始碼編譯。
@@ -68,8 +70,8 @@
 | 項目 | 結果 |
 |---|---|
 | 單元測試 | 39 項通過（含 repository 安全測試 2 項） |
-| 預檢 | 沒有失敗；通知不含任何專案身分。原始輸出：[preflight.json](evidence/preflight.json) |
-| 安全檢核 | 134 項通過、5 項缺口、4 項平台不支援，沒有失敗。原始輸出：[security.json](evidence/security.json) |
+| 預檢 | 沒有失敗；通知不含任何專案身分。原始輸出：[preflight.json](https://github.com/HellHBBD/onem2m-network-failover/blob/d846259/om2m/evidence/preflight.json) |
+| 安全檢核 | 134 項通過、5 項缺口、4 項平台不支援，沒有失敗。原始輸出：[security.json](https://github.com/HellHBBD/onem2m-network-failover/blob/d846259/om2m/evidence/security.json) |
 | 檔案權限 | `runtime/om2m` 為 0700，`config.ini` 與 `log.out` 為 0600 |
 | CoAP | bundle 已從複本移除，UDP 5683 沒有監聽 |
 | `exposure` | 通過：從 WSL 的 172.31.196.149 無法連入 8080、1880、8001；接上 B 的服務後需重跑 |
@@ -105,8 +107,8 @@ OM2M 的核心版本不等於 oneM2M 規格版本，CSE 也沒有回報 `srv`，
 
 ```bash
 python scripts/nf.py env
-python scripts/nf.py prepare-cse --from <in-cse 資料夾>
-python scripts/nf.py start --cse-home runtime/om2m    # B 的服務需已啟動，或加上 --device-cmd 與 --controller-cmd
+python scripts/nf.py prepare-cse --from ~/om2m-1.4.1/eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1/in-cse
+python scripts/nf.py start --cse-home runtime/om2m    # 加上 --device-cmd 與 --controller-cmd，見 README
 python scripts/nf.py preflight
 python tests/security/verify_w13.py
 ```

@@ -39,7 +39,7 @@ These files are under the git-ignored `runtime/`. They contain no tokens, identi
 
 ## Status
 
-- **CSE port.** Tested against an HTTP mock and against A's `fake_cse.py`. Not yet run against a live OM2M.
+- **CSE port.** Tested against an HTTP mock and against A's `fake_cse.py`. Also run against a live OM2M 1.4.1; see [the platform record](../om2m/VERIFICATION.md).
 - **Alarm and audit projection.** Records appear in `/api/events` as soon as the Controller creates them. If the CSE write fails, the local audit log has `stored: false`, and the event does not count as audit evidence held by the CSE.
 - **Rejected requests.** Every one is logged locally. Audit CINs are limited to one per kind of rejection every 10 s, so a flood cannot push real evidence out of the container.
 - **Query cost.** Each telemetry or ACK notification reads the whole retained container (`rcn=4`). Notifications that arrive together share one query.
