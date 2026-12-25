@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -397,6 +398,12 @@ org.eclipse.om2m.adminRequestingEntity=admin\\:admin
 """
 
 
+def running(pid):
+    """Whether a process still runs; one that only waits to be reaped does not count."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip()[:1] not in ("", "Z")
+
+
 class CommandTests(Base):
     def command(self, folder, args, env, url=None):
         path = Path(folder) / "s.json"
@@ -501,6 +508,39 @@ class CommandTests(Base):
                 self.assertEqual(self.log[-2:], PAUSES)
                 self.assertEqual(out.read_text(), "SIGTERM\n")
 
+    @unittest.skipIf(os.name == "nt", "process groups")
+    def test_services_behind_a_wrapper_script_are_stopped(self):
+        # (after the service line in the wrapper, service, expected outcome of start)
+        cases = (("wait", "", 0),
+                 ("exit 3", "", 1),  # the wrapper ends, the service does not
+                 ("wait", "signal.signal(signal.SIGTERM, signal.SIG_IGN)", 0))
+        for ending, body, code in cases:
+            with self.subTest(ending, body=body), tempfile.TemporaryDirectory() as folder:
+                self.shared["ready"] = False
+                pid_file = Path(folder) / "pid"
+                service = Path(folder) / "service.py"
+                service.write_text("import os, signal, sys, time\n"
+                                   + body + "\n"
+                                   "open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid()))\n"
+                                   "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+                                   "time.sleep(60)\n", encoding="utf-8")
+                wrapper = Path(folder) / "wrapper.sh"
+                wrapper.write_text(f'"{sys.executable}" "{service}" "{pid_file}" &\n'
+                                   f'while [ ! -e "{pid_file}" ]; do sleep 0.05; done\n'
+                                   f"{ending}\n", encoding="utf-8")
+                process = self.nf_popen(folder, "start", "--controller-cmd", f"sh {wrapper}")
+                deadline = time.monotonic() + 20
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                pid = int(pid_file.read_text())
+                if code == 0:
+                    while "press Ctrl+C" not in process.stdout.readline():
+                        self.assertIsNone(process.poll())
+                    process.terminate()
+                process.communicate(timeout=30)
+                self.assertEqual(process.returncode, code)
+                self.assertFalse(running(pid))
+
     def test_each_process_gets_only_its_own_secrets(self):
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "env.py"
@@ -570,6 +610,7 @@ class CommandTests(Base):
 
             text = (target / "configuration/config.ini").read_text()
             self.assertIn("adminRequestingEntity=notifier-", text)
+            self.assertEqual(self.failure_limits(text), ["1000000"])  # absent from the source
             for gone in ("admin\\:admin", "root\\:secret", "binding.coap"):
                 self.assertNotIn(gone, text)
             self.assertIn("org.eclipse.om2m.core", text)
@@ -608,6 +649,30 @@ class CommandTests(Base):
             (target / "nf-prepared").write_text("dedicated copy made by scripts/nf.py\n")
             result = self.nf("start", "--cse-home", str(target), url=url, **env)
             self.assertIn("older version", result.stderr)
+
+    def failure_limits(self, text):
+        return re.findall(r"(?m)^org\.eclipse\.om2m\.subscriptions\."
+                          r"nbOfFailedNotificationsBeforeDeletion=(.*)$", text)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX launcher")
+    def test_prepare_cse_raises_a_shipped_failure_limit_in_the_copy_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, java = self.lab(folder)
+            target = Path(folder) / "copy"
+            config = source / "configuration/config.ini"
+            config.write_text(LAB_CONFIG + "org.eclipse.om2m.subscriptions."
+                              "nbOfFailedNotificationsBeforeDeletion=3\n")
+            original = self.files(source)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            result = self.nf("prepare-cse", "--from", str(source), "--to", str(target),
+                             "--port", str(port), url=f"http://127.0.0.1:{port}/~/in-cse/in-name",
+                             OM2M_JAVA=str(java))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.files(source), original)
+            text = (target / "configuration/config.ini").read_text()
+            self.assertEqual(self.failure_limits(text), ["1000000"])
 
     @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_interrupted_prepare_stops_the_cse_and_leaves_no_usable_copy(self):

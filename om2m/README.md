@@ -2,12 +2,39 @@
 
 本目錄提供共用 Python helper、資源初始化、訂閱與平台預檢。介面依 [Python API 契約](../docs/development/contracts/python-api.md)，資源與啟停依 [CONTRACT §2、§8](../docs/development/CONTRACT.md)。
 
-> 驗證狀態：平台端檢核已在由官方 1.4.1 原始碼編譯的 OM2M 與課程 Lab 的 build 上執行，結果與環境差異見 [VERIFICATION.md](VERIFICATION.md)。與 B 的正式服務整合仍待執行。
+> 驗證狀態：平台端檢核與 B 的正式服務整合均已在 Eclipse 官方發行的 OM2M 1.4.1 上執行；各次測試的 build、範圍與結果見 [VERIFICATION.md](VERIFICATION.md)。
 
 ## 需求
 
 - Python 3.9 以上，不需額外套件。
-- Eclipse OM2M 1.4.1 的 `in-cse` 資料夾，以及可執行該 build 的 Java（Lab 使用 Java 8）。若預設 `java` 不是該版本，將 `OM2M_JAVA` 設為正確執行檔的路徑。
+- Eclipse OM2M 1.4.1 官方發行檔（取得方式見下節）與 Java 8。若預設 `java` 不是 Java 8，將 `OM2M_JAVA` 設為正確執行檔的路徑。
+- 執行 B 的 Controller 需要 Node-RED。
+
+## 取得 OM2M
+
+所有成員的實驗與展示都使用同一份 Eclipse 官方發行檔，不使用課程 Lab 或自行編譯的 build：
+
+| 項目 | 值 |
+|---|---|
+| 下載 | <https://download.eclipse.org/om2m/releases/1.4.1/eclipse-om2m-v1-4-1.zip> |
+| zip 的 SHA-256 | `6a598b120f7a4b62ac11997fd26331f29229eb853050fdf4912bf42d53e67bdf` |
+| IN-CSE build | `1.1.0.20210212-1040`（原始碼 tag `1.4.1`） |
+| core bundle 的 SHA-256 | `d830dab91137fc1f7e49bb48742c1e23de24552f849af1788c3fea681148edea` |
+
+Eclipse 沒有公布這個檔案的 checksum；上列數值由本團隊下載後計算，用來確認每個人使用同一份檔案。
+
+請放在 repository 之外，不要提交 zip 或任何 OM2M 檔案：
+
+```bash
+mkdir -p ~/om2m-1.4.1 && cd ~/om2m-1.4.1
+curl -fLO https://download.eclipse.org/om2m/releases/1.4.1/eclipse-om2m-v1-4-1.zip
+echo "6a598b120f7a4b62ac11997fd26331f29229eb853050fdf4912bf42d53e67bdf  eclipse-om2m-v1-4-1.zip" | sha256sum -c
+unzip eclipse-om2m-v1-4-1.zip
+```
+
+checksum 不符時不要使用該檔案。Windows PowerShell 可用 `Get-FileHash eclipse-om2m-v1-4-1.zip` 取得 SHA-256 後自行比對。解壓後的 IN-CSE 位於 `~/om2m-1.4.1/eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1/in-cse`（同名資料夾有兩層）。
+
+官方 `config.ini` 列出了 zip 未附的 `pax-confman-propsloader-0.2.3.jar`，因此每次啟動會在 `configuration/*.log` 記下一則 `not found`。本專案不需要它，可忽略。
 
 ## 第一次設定
 
@@ -15,12 +42,14 @@
 
 ```bash
 python scripts/nf.py env
-python scripts/nf.py prepare-cse --from <Lab 的 in-cse 資料夾>
+python scripts/nf.py prepare-cse --from ~/om2m-1.4.1/eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1/in-cse
 ```
 
-`env` 產生四個獨立身分與兩個 token，寫入未版控的 `config/secrets/platform.env`，並在沒有時建立 `config/settings.local.json`。`prepare-cse` 把 OM2M 複製到 `runtime/om2m`、換掉預設管理員與訪客帳號、設定只綁定 loopback、移除用不到的 CoAP bundle、將會記下身分的兩個 logger 調為 `WARN`，並將 `ct` 改為毫秒精度；原本的 Lab 資料夾、資料庫與紀錄檔不會變更，也不會複製過去。
+先前以其他 build 準備過的複本不會自動更新，`start` 也不會察覺：請先停止服務，移走 `config/secrets/platform.env` 與 `runtime/om2m`，再執行上面兩個命令。
 
-接著它會啟動這份複本一次，約需 30 秒：先以管理員身分建立資料庫並收緊 `acp_admin`，關閉後再把 `adminRequestingEntity` 換成沒有任何權限的隨機值。這一步是必要的，因為部分 OM2M build 會把這個設定值當成通知的 `X-M2M-Origin` 送給每個訂閱者。執行時 `--port`（預設 8080）必須空著。
+`env` 產生四個獨立身分與兩個 token，寫入未版控的 `config/secrets/platform.env`，並在沒有時建立 `config/settings.local.json`。`prepare-cse` 把 OM2M 複製到 `runtime/om2m`、換掉預設管理員與訪客帳號、設定只綁定 loopback、移除用不到的 CoAP bundle、將會記下身分的兩個 logger 調為 `WARN`，將 `ct` 改為毫秒精度，並將連續通知失敗的刪除上限由 3 提高為 1000000；來源資料夾不會變更，其中的資料庫與紀錄檔也不會複製過去。
+
+接著它會啟動這份複本一次，約需 30 秒：先以管理員身分建立資料庫並收緊 `acp_admin`，關閉後再把 `adminRequestingEntity` 換成沒有任何權限的隨機值。官方發行檔送往 HTTP 位址的通知以 `/in-cse` 為 `X-M2M-Origin`，不會帶出這個設定值；但經修改的 build（例如先前使用的 Lab 版本）會把它送給每個訂閱者，因此仍保留這一步。執行時 `--port`（預設 8080）必須空著。
 
 中途以 Ctrl+C、SIGTERM 或關閉終端機中斷時，會關閉 CSE 並刪除未完成的複本。`kill -9` 或斷電無法處理：複本會留有「未完成」標記，`start` 會拒絕它，請關閉仍在執行的 CSE、刪除該資料夾後重新執行。`start --cse-home` 也會拒絕任何將管理員身分設為通知來源的資料夾。
 
@@ -28,13 +57,14 @@ python scripts/nf.py prepare-cse --from <Lab 的 in-cse 資料夾>
 
 ## 預檢、初始化與啟動
 
-一個命令啟動 CSE 與 B 的服務（B 的啟動命令由 B 提供）。OM2M 啟動約需 30 秒：
+一個命令啟動 CSE 與 B 的服務。OM2M 啟動約需 30 秒：
 
 ```bash
-python scripts/nf.py start --cse-home runtime/om2m --device-cmd "<Device 命令>" --controller-cmd "<Node-RED 命令>"
+python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m device_agent" --controller-cmd "node-red --settings controller/settings.js"
 ```
 
-順序為 CSE → 資源樹 → callback ready → 訂閱 → Controller start → 兩邊 run ready。任何一步失敗都不會啟動控制。送出 start 之後，無論是健康檢查失敗、服務異常結束、Ctrl+C、SIGTERM 或關閉終端機，都會先暫停 Controller 與 Device 才停止程序；只有 `kill -9` 例外。B 的服務若已自行啟動，可省略兩個 `--*-cmd`；CSE 已在執行則省略 `--cse-home`。
+出現 `ready: run_id=…` 即表示已啟動。
+順序為 CSE → 資源樹 → callback ready → 訂閱 → Controller start → 兩邊 run ready。任何一步失敗都不會啟動控制。送出 start 之後，無論是健康檢查失敗、服務異常結束、Ctrl+C、SIGTERM 或關閉終端機，都會先暫停 Controller 與 Device 才停止程序；只有 `kill -9` 例外。停止時會一併關閉 `--*-cmd` 所啟動的子程序，因此也可以指定包裝用的 shell script；在 Windows 上只會關閉直接啟動的程序，請直接指定服務本身。B 的服務若已自行啟動，可省略兩個 `--*-cmd`；CSE 已在執行則省略 `--cse-home`。
 
 | 命令 | 用途 |
 |---|---|
@@ -61,7 +91,7 @@ record = device.create_cin("telemetry", payload)
 - `list_cins` 會跳過 `con` 不是 JSON 物件（包含巢狀過深而無法解析）的 CIN，並在 log 記下其資源 ID；`get_latest` 遇到這種 CIN 則回報 `DECODE`，不會改用較舊的資料。
 - 每個 writer 對同一容器一次只建立一筆 CIN。重疊的 CREATE 會讓 OM2M 的 `cni` 永久偏低，因此 `cni` 只能用來判斷列舉是否「少了」，不可當成實際筆數。
 - `start` 只把各角色自己的身分交給該程序；Device 不會取得 Controller 或管理員身分。
-- 每次 `start` 都會重建訂閱並重新執行回呼驗證。OM2M 連續通知失敗後可能自行刪除訂閱（依版本而異），因此任一服務重啟後都必須重新執行 `stop` 與 `start`。
+- 每次 `start` 都會重建訂閱並重新執行回呼驗證。`prepare-cse` 只提高連續通知失敗的刪除上限，並未取消；中斷期間的通知也不會補送。任一服務重啟後仍必須重新執行 `stop` 與 `start`。
 - 回呼須回應 HTTP 200。若回應帶有 `X-M2M-RSC`，值必須是 `2000`，否則 OM2M 視為通知失敗。
 - 驗證請求為 `{"m2m:sgn": {"m2m:vrq": true, "m2m:sud": false}}`，不含訂閱參照。
 - 事件為 `m2m:sgn` → `m2m:nev` → `m2m:rep` → `m2m:cin`；`m2m:sur` 是訂閱的資源 ID（例如 `/in-cse/sub-123`），不是名稱路徑。
@@ -96,7 +126,7 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | CNT 的 `pi` 就是所屬 AE 的 AE-ID，也就是該角色的 `X-M2M-Origin` | **任何讀取者（含 Viewer）都能從 `telemetry`、`state` 或 `alarms` 得知 Device 或 Controller 的身分，並冒用它寫入，例如建立命令** | 無法以 ACP 避免，因為 OM2M 不驗證身分。只能在本機（loopback）使用，不可開放給其他主機；能連到 CSE 的程序都必須可信任 |
 | OM2M 預設會把每個請求的身分寫進自己的 `log.out` | 能讀到該檔的人可冒用任何角色 | `prepare-cse` 將 `Router` 與 `RestHttpServlet` 的 logger 調為 `WARN`；沒有 `log4j.configuration` 的 build 會顯示警告。`runtime/om2m` 另為 0700，OM2M 與各服務以 umask 077 啟動。`log.out` 與 `runtime/platform/*.log` 仍視為機密，確認不含身分前不得分享或提交 |
 | 檔案權限在 Windows 與 WSL 的 `/mnt/c` 上無效 | 同一台電腦的其他帳號可能讀到身分 | 在 Linux 或 WSL 自己的檔案系統（例如 `~`）執行 |
-| 部分 build 以 `adminRequestingEntity` 作為通知的來源身分 | 訂閱者會收到這個值 | `prepare-cse` 將它換成無權限的隨機值；預檢的 `notification origin` 會確認通知不含任何專案身分 |
+| 通知以公開字串 `/in-cse` 為來源身分（官方發行檔）；先前的 Lab build 則帶出 `adminRequestingEntity` | 訂閱者會得知這個身分 | 經 `prepare-cse` 收緊後，實測 `/in-cse` 建立命令、讀取 `telemetry` 與 `audit`、修改專案 ACP 與 `acp_admin`、刪除訂閱皆為 HTTP 403。`adminRequestingEntity` 仍換成無權限的隨機值；預檢的 `notification origin` 會確認通知不含任何專案身分 |
 | 重疊的 CREATE 會讓 `cni` 永久偏低 | 以 `cni` 判斷筆數會出錯；列舉若在此時被截斷，可能無法察覺 | 每個 writer 逐筆建立；`list_cins` 只在筆數少於 `cni` 時拒絕 |
 | 內建 `acp_admin` 預設給 `/in-cse` 完整權限，且附加於所有資源 | 使用這個公開字串即可寫入命令或刪除資料 | `harden` 收緊；未收緊時 `init` 與 `start` 會警告 |
 | `C` 開頭的身分可直接註冊 AE，不檢查 ACP | 任何能連線者都能新增 AE | 啟動時核對 AE-ID 與所有權，不符即停止 |
@@ -104,12 +134,12 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | `mbs`、`mia` 只儲存，不會淘汰資料 | 無法以位元組或時間限制保留量 | 以 `mni` 限制筆數 |
 | `enc` 被忽略，`exc` 沒有效果 | 無法過濾事件或限制通知次數 | B 依契約回查 CIN，忽略其他事件；以 `mni` 與每秒一筆的頻率控制總量 |
 | `ct` 預設只到秒 | 同一秒內 `/la` 與 `mni` 淘汰可能選錯資料 | `prepare-cse` 改為毫秒；未修改的 CSE 會在預檢失敗 |
-| 連續通知失敗可能刪除訂閱（自編 1.4.1 為 5 次；Lab 版本在預檢的 12 次內未刪除） | 服務短暫停止後不再收到事件 | 重啟後以 `stop`、`start` 重建訂閱 |
+| 連續通知失敗會刪除訂閱（出廠值 3，於第 5 次失敗時刪除） | 服務短暫停止後不再收到事件 | `prepare-cse` 將上限提高為 1000000。這是提高而非取消；中斷期間的通知也不會補送，重啟後仍以 `stop`、`start` 重建訂閱 |
 | CoAP binding 監聽所有網路介面 | 未驗證身分的介面可能對外開放 | `prepare-cse` 從複本移除 CoAP bundle；`exposure` 檢查 UDP 5683 |
 
 ### CSE 送出的通知次數
 
-`on_request` 只涵蓋經由本 helper 送出的請求。CSE 送出的通知要從 OM2M 的 `log.out` 取得，Lab build 會逐筆記下時間與目標。只取出時間與目標再交給 C，不要直接提交整個檔案。
+`on_request` 只涵蓋經由本 helper 送出的請求。CSE 送出的通知要從 OM2M 的 `log.out` 取得，其中逐筆記下時間與目標。只取出時間與目標再交給 C，不要直接提交整個檔案。
 
 ### 明文連線
 

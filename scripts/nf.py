@@ -50,6 +50,9 @@ CSE_SETTINGS = {
     # The default has one-second resolution, which makes /la and mni eviction pick an
     # arbitrary instance among those created within the same second.
     "org.eclipse.om2m.date.format": "yyyyMMdd'T'HHmmss,SSS",
+    # OM2M deletes a subscription after too many consecutive failed notifications. The shipped
+    # value of 3 does so at the fifth, so a short outage would stop notifications for good.
+    "org.eclipse.om2m.subscriptions.nbOfFailedNotificationsBeforeDeletion": "1000000",
 }
 
 
@@ -414,15 +417,34 @@ def cse_command(home: Path) -> list:
             "-Declipse.ignoreApp=true", "-Dosgi.clean=true", "-jar", str(launchers[0]), "-noExit"]
 
 
+def signal_tree(process, number: int) -> bool:
+    """Signal a launched process and everything it started; False when nothing is left.
+
+    Each child leads its own process group (see _SEPARATE), so a service behind a wrapper
+    script is reached as well, even when the wrapper itself has already ended. Windows has no
+    equivalent, so only the direct child is signalled there.
+    """
+    ended = process.poll() is not None  # also reaps it, so that it no longer counts
+    if os.name == "nt":
+        if number and not ended:
+            process.terminate()
+        return not ended
+    try:
+        os.killpg(process.pid, number)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
 def shut_down(children) -> None:
     for name, process in reversed(children):
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        if signal_tree(process, signal.SIGTERM):
+            end = time.monotonic() + 10
+            while signal_tree(process, 0) and time.monotonic() < end:
+                time.sleep(0.05)
+            if signal_tree(process, 0):
+                signal_tree(process, getattr(signal, "SIGKILL", signal.SIGTERM))
+            process.wait()
         print(f"stopped {name}")
 
 
