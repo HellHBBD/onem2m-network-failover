@@ -2,7 +2,7 @@
 
 本目錄提供共用 Python helper、資源初始化、訂閱與平台預檢。介面依 [Python API 契約](../docs/development/contracts/python-api.md)，資源與啟停依 [CONTRACT §2、§8](../docs/development/CONTRACT.md)。
 
-> 驗證狀態：平台端檢核已在由官方 1.4.1 原始碼編譯的 OM2M 上執行，結果與環境差異見 [VERIFICATION.md](VERIFICATION.md)。Lab 官方版本，以及與 B 的實際服務整合，仍待執行。
+> 驗證狀態：平台端檢核已在由官方 1.4.1 原始碼編譯的 OM2M 與課程 Lab 的 build 上執行，結果與環境差異見 [VERIFICATION.md](VERIFICATION.md)。與 B 的正式服務整合仍待執行。
 
 ## 需求
 
@@ -18,9 +18,11 @@ python scripts/nf.py env
 python scripts/nf.py prepare-cse --from <Lab 的 in-cse 資料夾>
 ```
 
-`env` 產生四個獨立身分與兩個 token，寫入未版控的 `config/secrets/platform.env`，並在沒有時建立 `config/settings.local.json`。`prepare-cse` 把 OM2M 複製到 `runtime/om2m`、換掉預設管理員與訪客帳號、設定只綁定 loopback、移除用不到的 CoAP bundle，並將 `ct` 改為毫秒精度；原本的 Lab 資料夾、資料庫與紀錄檔不會變更，也不會複製過去。
+`env` 產生四個獨立身分與兩個 token，寫入未版控的 `config/secrets/platform.env`，並在沒有時建立 `config/settings.local.json`。`prepare-cse` 把 OM2M 複製到 `runtime/om2m`、換掉預設管理員與訪客帳號、設定只綁定 loopback、移除用不到的 CoAP bundle、將會記下身分的兩個 logger 調為 `WARN`，並將 `ct` 改為毫秒精度；原本的 Lab 資料夾、資料庫與紀錄檔不會變更，也不會複製過去。
 
 接著它會啟動這份複本一次，約需 30 秒：先以管理員身分建立資料庫並收緊 `acp_admin`，關閉後再把 `adminRequestingEntity` 換成沒有任何權限的隨機值。這一步是必要的，因為部分 OM2M build 會把這個設定值當成通知的 `X-M2M-Origin` 送給每個訂閱者。執行時 `--port`（預設 8080）必須空著。
+
+中途以 Ctrl+C、SIGTERM 或關閉終端機中斷時，會關閉 CSE 並刪除未完成的複本。`kill -9` 或斷電無法處理：複本會留有「未完成」標記，`start` 會拒絕它，請關閉仍在執行的 CSE、刪除該資料夾後重新執行。`start --cse-home` 也會拒絕任何將管理員身分設為通知來源的資料夾。
 
 管理員身分只在資料庫第一次建立時生效。需要更換身分，或手上的複本是舊版 `prepare-cse` 建立的（`start` 會拒絕），請先移走 `config/secrets/platform.env` 與 `runtime/om2m`，再重新執行上面兩個命令。
 
@@ -56,7 +58,7 @@ record = device.create_cin("telemetry", payload)
 ```
 
 - `on_request` 會在每次實際送出 HTTP 請求前被呼叫一次，參數為 `attempt_id`（等於 `X-M2M-RI`）、`started_at_ms`、`method`、`operation`、`target`，不含身分、標頭或內容。一次 `get_latest` 可能送出多個請求。它在呼叫端的執行緒上執行，因此可在外層補上 Run ID 與類別；丟出例外不影響請求。
-- `list_cins` 會跳過 `con` 不是 JSON 物件的 CIN，並在 log 記下其資源 ID；`get_latest` 遇到這種 CIN 則回報 `DECODE`，不會改用較舊的資料。
+- `list_cins` 會跳過 `con` 不是 JSON 物件（包含巢狀過深而無法解析）的 CIN，並在 log 記下其資源 ID；`get_latest` 遇到這種 CIN 則回報 `DECODE`，不會改用較舊的資料。
 - 每個 writer 對同一容器一次只建立一筆 CIN。重疊的 CREATE 會讓 OM2M 的 `cni` 永久偏低，因此 `cni` 只能用來判斷列舉是否「少了」，不可當成實際筆數。
 - `start` 只把各角色自己的身分交給該程序；Device 不會取得 Controller 或管理員身分。
 - 每次 `start` 都會重建訂閱並重新執行回呼驗證。OM2M 連續通知失敗後可能自行刪除訂閱（依版本而異），因此任一服務重啟後都必須重新執行 `stop` 與 `start`。
@@ -91,7 +93,8 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | 限制 | 影響 | 緩解 |
 |---|---|---|
 | `X-M2M-Origin` 只是宣告，沒有綁定身分 | 能連到 CSE 並知道身分字串的程序可冒用該角色 | 身分使用隨機字串，CSE 只綁定 loopback，含身分的檔案只有擁有者能讀 |
-| OM2M 會把每個請求的身分寫進自己的 `log.out` | 能讀到該檔的人可冒用任何角色 | `runtime/om2m` 為 0700，OM2M 與各服務以 umask 077 啟動。`log.out` 與 `runtime/platform/*.log` 視為機密，去除身分前不得分享或提交 |
+| CNT 的 `pi` 就是所屬 AE 的 AE-ID，也就是該角色的 `X-M2M-Origin` | **任何讀取者（含 Viewer）都能從 `telemetry`、`state` 或 `alarms` 得知 Device 或 Controller 的身分，並冒用它寫入，例如建立命令** | 無法以 ACP 避免，因為 OM2M 不驗證身分。只能在本機（loopback）使用，不可開放給其他主機；能連到 CSE 的程序都必須可信任 |
+| OM2M 預設會把每個請求的身分寫進自己的 `log.out` | 能讀到該檔的人可冒用任何角色 | `prepare-cse` 將 `Router` 與 `RestHttpServlet` 的 logger 調為 `WARN`；沒有 `log4j.configuration` 的 build 會顯示警告。`runtime/om2m` 另為 0700，OM2M 與各服務以 umask 077 啟動。`log.out` 與 `runtime/platform/*.log` 仍視為機密，確認不含身分前不得分享或提交 |
 | 檔案權限在 Windows 與 WSL 的 `/mnt/c` 上無效 | 同一台電腦的其他帳號可能讀到身分 | 在 Linux 或 WSL 自己的檔案系統（例如 `~`）執行 |
 | 部分 build 以 `adminRequestingEntity` 作為通知的來源身分 | 訂閱者會收到這個值 | `prepare-cse` 將它換成無權限的隨機值；預檢的 `notification origin` 會確認通知不含任何專案身分 |
 | 重疊的 CREATE 會讓 `cni` 永久偏低 | 以 `cni` 判斷筆數會出錯；列舉若在此時被截斷，可能無法察覺 | 每個 writer 逐筆建立；`list_cins` 只在筆數少於 `cni` 時拒絕 |
@@ -106,7 +109,7 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 
 ### CSE 送出的通知次數
 
-`on_request` 只涵蓋經由本 helper 送出的請求。CSE 送出的通知要從 OM2M 的 `log.out` 取得，Lab build 會逐筆記下時間與目標。該檔含有身分字串，只能取出時間與目標再交給 C，不可直接提交。
+`on_request` 只涵蓋經由本 helper 送出的請求。CSE 送出的通知要從 OM2M 的 `log.out` 取得，Lab build 會逐筆記下時間與目標。只取出時間與目標再交給 C，不要直接提交整個檔案。
 
 ### 明文連線
 

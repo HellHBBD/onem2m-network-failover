@@ -1,4 +1,7 @@
 """Unit tests for A's modules: python -m unittest discover -s om2m/tests -t ."""
+import contextlib
+import importlib.util
+import io
 import json
 import logging
 import os
@@ -11,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from om2m.admin import AdminClient, ProvisionError, Provisioner, SUBSCRIPTIONS, load_acp, policy_map
@@ -18,6 +22,10 @@ from om2m.client import CONTAINERS, OM2MClient, OM2MError, parse_ct
 from om2m.preflight import Receiver, run
 from om2m.settings import (ConfigError, ROOT, load_identities, load_limits, load_settings)
 from om2m.tests.fake_cse import FakeCSE
+
+_SPEC = importlib.util.spec_from_file_location("nf", ROOT / "scripts" / "nf.py")
+nf = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(nf)
 
 ENV = {"OM2M_ADMIN_ORIGINATOR": "root-admin", "OM2M_DEVICE_ORIGINATOR": "CDevice-1",
        "OM2M_CONTROLLER_ORIGINATOR": "CController-1", "OM2M_VIEWER_ORIGINATOR": "Viewer-1"}
@@ -89,7 +97,7 @@ class ClientTests(Base):
         self.device.create_cin("telemetry", {"n": 1})
         bad = [self.platform.admin.create("Network_Device/telemetry", 4,
                                           {"m2m:cin": {"con": con}})["m2m:cin"]["ri"]
-               for con in ("[1]", "secret text", "")]
+               for con in ("[1]", "secret text", "", "[" * 200000)]
         self.device.create_cin("telemetry", {"n": 2})
         with self.assertLogs("om2m.client", logging.WARNING) as logs:
             records = self.controller.list_cins("telemetry")
@@ -342,8 +350,11 @@ class FakeService:
             def do_GET(self):
                 if shared.get("unhealthy") == name and shared["ready"]:
                     return self.reply(503, {})
-                self.reply(200, {"callback_ready": True, "run_ready": shared["ready"],
-                                 "run_id": "run-1" if shared["ready"] else None})
+                health = {"callback_ready": True, "run_ready": shared["ready"],
+                          "run_id": "run-1" if shared["ready"] else None}
+                if shared["ready"]:
+                    health.update(shared.get("health", {}).get(name, {}))
+                self.reply(200, health)
 
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -451,6 +462,18 @@ class CommandTests(Base):
         self.assertEqual(self.log[-3:], [("controller", "/internal/run/start"), *PAUSES])
         self.assertFalse(self.shared["ready"])
 
+    def test_a_service_not_on_the_new_run_pauses_both(self):
+        for name in ("controller", "device"):
+            for wrong in ({"run_ready": False}, {"run_id": "run-0"}, {"run_id": None}):
+                with self.subTest(name, **wrong):
+                    self.log.clear()
+                    self.shared["health"] = {name: wrong}
+                    result = self.nf("start")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"{name} is not ready on the new run", result.stderr)
+                    self.assertEqual(self.log[-3:],
+                                     [("controller", "/internal/run/start"), *PAUSES])
+
     @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_every_signal_pauses_before_the_services_stop(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -512,6 +535,8 @@ class CommandTests(Base):
                      "database"):
             (source / name).mkdir(parents=True)
         (source / "log.out").write_text("old originators")
+        (source / "nf-prepared").write_text(nf.MARKER_TEXT)  # a copy may be the source, too
+        (source / "log4j.configuration").write_text("log4j.rootLogger=INFO, file\n")
         (source / "configuration/config.ini").write_text(LAB_CONFIG)
         (source / "configuration/org.eclipse.equinox.simpleconfigurator/bundles.info").write_text(
             "org.eclipse.om2m.binding.coap,1.1.0,plugins/org.eclipse.om2m.binding.coap_1.1.0.jar,"
@@ -552,6 +577,10 @@ class CommandTests(Base):
                                       ".simpleconfigurator/bundles.info").read_text())
             self.assertEqual([p.name for p in (target / "plugins").glob("*coap*")], [])
             self.assertNotIn("old originators", (target / "log.out").read_text())
+            self.assertEqual((target / "log4j.configuration").read_text(),
+                             "log4j.rootLogger=INFO, file\n"
+                             "log4j.logger.org.eclipse.om2m.core.router.Router=WARN\n"
+                             "log4j.logger.org.eclipse.om2m.binding.http.RestHttpServlet=WARN\n")
             self.assertEqual(target.stat().st_mode & 0o777, 0o700)
             for private in ("configuration/config.ini", "log.out", "database/tree.json"):
                 self.assertEqual((target / private).stat().st_mode & 0o077, 0, private)
@@ -579,6 +608,51 @@ class CommandTests(Base):
             (target / "nf-prepared").write_text("dedicated copy made by scripts/nf.py\n")
             result = self.nf("start", "--cse-home", str(target), url=url, **env)
             self.assertIn("older version", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_interrupted_prepare_stops_the_cse_and_leaves_no_usable_copy(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+            with self.subTest(number), tempfile.TemporaryDirectory() as folder:
+                source, java = self.lab(folder)
+                target = Path(folder) / "copy"
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", 0))
+                    port = probe.getsockname()[1]
+                url = f"http://127.0.0.1:{port}/~/in-cse/in-name"
+                env = {"OM2M_JAVA": str(java), "FAKE_JAVA_HANG": "1"}
+                process = self.nf_popen(folder, "prepare-cse", "--from", str(source), "--to",
+                                        str(target), "--port", str(port), url=url, **env)
+                while not (target / "pid").exists() or not (target / "pid").read_text():
+                    self.assertIsNone(process.poll())
+                    time.sleep(0.02)
+                pid = int((target / "pid").read_text())
+                os.killpg(process.pid, number)
+                errors = process.communicate(timeout=30)[1]
+                if number != signal.SIGKILL:
+                    self.assertEqual(process.returncode, 1)
+                    self.assertIn("interrupted; no CSE was prepared", errors)
+                    self.assertFalse(target.exists())
+                    self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+                    continue
+                os.kill(pid, signal.SIGKILL)
+                self.assertIn(ENV["OM2M_ADMIN_ORIGINATOR"],
+                              (target / "configuration/config.ini").read_text())
+                start = ("start", "--cse-home", str(target))
+                self.assertIn("did not finish", self.nf(*start, url=url, **env).stderr)
+                (target / "nf-prepared").unlink()  # as left by an earlier version
+                self.assertIn("every notification", self.nf(*start, url=url, **env).stderr)
+
+    def test_exposure_reports_a_coap_listener(self):
+        settings = make_settings("http://127.0.0.1:9/~/in-cse/in-name", "http://127.0.0.1:9")
+        with mock.patch.object(nf, "host_addresses", return_value=["127.0.0.1"]), \
+                mock.patch.object(nf, "load_settings", return_value=settings), \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            listener.bind(("127.0.0.1", 0))
+            with mock.patch.object(nf, "COAP_PORT", listener.getsockname()[1]):
+                self.assertRaisesRegex(nf.OperationError, "UDP port", nf.cmd_exposure, None)
+                listener.close()
+                nf.cmd_exposure(None)
 
     @unittest.skipIf(os.name == "nt", "uses a POSIX launcher")
     def test_prepare_cse_removes_a_failed_copy_and_refuses_a_busy_port(self):

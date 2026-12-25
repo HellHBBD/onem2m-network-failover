@@ -271,7 +271,7 @@ class OM2MClient:
         created = parse_ct(attributes.get("ct"))
         try:
             payload = json.loads(attributes.get("con"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):  # the last: nested too deeply
             payload = None
         if not isinstance(payload, dict):
             raise MalformedContent("contentInstance content is not a JSON object")

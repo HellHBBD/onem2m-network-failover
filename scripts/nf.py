@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Platform operations: python scripts/nf.py <command> --help"""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,12 @@ RUNTIME = ROOT / "runtime" / "platform"
 CAPABILITIES = RUNTIME / "capabilities.json"
 MARKER = "nf-prepared"
 MARKER_TEXT = "dedicated copy made by scripts/nf.py, format 2\n"
+UNFINISHED_TEXT = "unfinished copy; delete this folder and run prepare-cse again\n"
+ADMIN_KEY = "org.eclipse.om2m.adminRequestingEntity"
+# These log every request together with its originator. Notifier stays at INFO because its
+# lines are the record of the notifications that the CSE sent.
+IDENTITY_LOGGERS = ("org.eclipse.om2m.core.router.Router",
+                    "org.eclipse.om2m.binding.http.RestHttpServlet")
 COAP_BUNDLE = "org.eclipse.om2m.binding.coap"
 COAP_PORT = 5683
 STOP_FILE = RUNTIME / "stop"
@@ -51,7 +58,53 @@ class OperationError(Exception):
 
 
 class Interrupted(KeyboardInterrupt):
-    """SIGTERM or SIGHUP, handled like Ctrl+C."""
+    """SIGTERM or SIGHUP (closed terminal), handled like Ctrl+C."""
+
+
+class Signals:
+    """While active, SIGINT, SIGTERM and SIGHUP raise Interrupted, unless held back."""
+
+    def __init__(self):
+        self.held = self.pending = False
+        self.previous = {}
+
+    def __enter__(self):
+        self.held = self.pending = False
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                self.previous[number] = signal.signal(number, self._interrupt)
+        return self
+
+    def __exit__(self, *error):
+        for number, handler in self.previous.items():
+            signal.signal(number, handler)
+        self.previous.clear()
+
+    def _interrupt(self, number, frame):
+        if self.held:
+            self.pending = True
+        else:
+            raise Interrupted
+
+    @contextmanager
+    def hold(self):
+        """Deliver a signal only after this block, so that it cannot be cut in half."""
+        self.held = True
+        try:
+            yield
+        finally:
+            self.held = False
+        if self.pending:
+            self.pending = False
+            raise Interrupted
+
+    def ignore(self):
+        """From here on only an orderly shutdown remains, and nothing may cut it short."""
+        self.held = True
+
+
+SIGNALS = Signals()
 
 
 # Environment and CSE preparation ------------------------------------------------
@@ -131,6 +184,17 @@ def remove_coap(home: Path) -> bool:
     return bool(jars)
 
 
+def quiet_logs(home: Path) -> bool:
+    """Keep role identities out of the copy's log.out."""
+    path = home / "log4j.configuration"
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    path.write_text(edit_config_ini(text, {f"log4j.logger.{x}": "WARN" for x in IDENTITY_LOGGERS}),
+                    encoding="utf-8", errors="surrogateescape")
+    return True
+
+
 def bootstrap(home: Path, settings: dict, identities: dict, timeout: float) -> None:
     """Create the CSE database as the administrator, then take that identity out of the CSE.
 
@@ -139,14 +203,15 @@ def bootstrap(home: Path, settings: dict, identities: dict, timeout: float) -> N
     once, when the database and its acp_admin policy are created.
     """
     platform = Provisioner(settings, identities, load_limits())
-    children = [launch("cse-prepare", cse_command(home), role_env("CSE"), home)]
+    children = []
     try:
+        launch(children, "cse-prepare", cse_command(home), role_env("CSE"), home)
         wait_for("CSE", lambda: platform.admin.get_resource(""), timeout, children)
         platform.harden_builtin()
     finally:
+        SIGNALS.ignore()
         shut_down(children)
-    write_config(home, {
-        "org.eclipse.om2m.adminRequestingEntity": "notifier-" + secrets.token_hex(16)})
+    write_config(home, {ADMIN_KEY: "notifier-" + secrets.token_hex(16)})
 
 
 def cmd_prepare_cse(args):
@@ -165,28 +230,71 @@ def cmd_prepare_cse(args):
         if probe.connect_ex((url.hostname, args.port)) == 0:
             raise OperationError(f"port {args.port} is in use; stop that program first")
     target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        prepare(source, target, args, settings, identities)
+    except KeyboardInterrupt:
+        left = f"; delete the unfinished copy {target}" if target.exists() else ""
+        raise OperationError("interrupted; no CSE was prepared" + left) from None
+    print(f"prepared {target}\nstart it with: python scripts/nf.py start --cse-home {target}")
+
+
+def prepare(source: Path, target: Path, args, settings: dict, identities: dict) -> None:
     target.mkdir(mode=0o700)  # config.ini, the database and OM2M's own log hold identities
     try:
+        # Nothing below runs after SIGKILL or a power failure, so say first what this is.
+        (target / MARKER).write_text(UNFINISHED_TEXT, encoding="utf-8")
         # The source stays untouched, and its database and logs are never carried over.
         shutil.copytree(source, target, dirs_exist_ok=True, ignore=lambda folder, names: [
             n for n in names if Path(folder) == source
-            and (n in ("database", "logs", "log") or re.search(r"\.(out|log)(\.\d+)?$", n))])
+            and (n in (MARKER, "database", "logs", "log") or re.search(r"\.(out|log)(\.\d+)?$", n))])
         target.chmod(0o700)  # copytree copies the source folder's mode
         (target / "configuration" / "config.ini").chmod(0o600)
         write_config(target, {
             **CSE_SETTINGS,
-            "org.eclipse.om2m.adminRequestingEntity": identities["ADMIN"].originator,
+            ADMIN_KEY: identities["ADMIN"].originator,
             "org.eclipse.om2m.guestRequestingEntity": "disabled-" + secrets.token_hex(16),
             "org.eclipse.equinox.http.jetty.http.port": str(args.port)})
         if remove_coap(target):
             print("removed the unused CoAP binding from the copy")
+        if not quiet_logs(target):
+            print("warning: no log4j.configuration in this build; its log may contain identities",
+                  file=sys.stderr)
         print("starting the copy once to create its database; this takes about 30 s")
         bootstrap(target, settings, identities, args.timeout)
+        (target / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
     except BaseException:
+        SIGNALS.ignore()
         shutil.rmtree(target, ignore_errors=True)  # created above, so nothing else is lost
         raise
-    (target / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
-    print(f"prepared {target}\nstart it with: python scripts/nf.py start --cse-home {target}")
+
+
+def check_copy(home: Path, admin: str, allow_default: bool) -> bool:
+    """Refuse a CSE folder that would send the administrator identity to subscribers.
+
+    Returns whether prepare-cse made the folder.
+    """
+    try:
+        marker = (home / MARKER).read_text(encoding="utf-8")
+    except OSError:
+        marker = None
+    if marker == UNFINISHED_TEXT:
+        raise OperationError(f"prepare-cse did not finish this copy; stop any CSE still running "
+                             f"from it, delete {home} and run prepare-cse again")
+    if marker not in (None, MARKER_TEXT):
+        raise OperationError("this CSE copy was prepared by an older version and its "
+                             "administrator identity may be known to subscribers; create new "
+                             "identities with nf.py env and a new copy with prepare-cse")
+    # Also covers a copy whose marker is missing, such as one interrupted in an older version.
+    try:
+        config = (home / "configuration" / "config.ini").read_text(
+            encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        raise OperationError("--cse-home has no readable configuration/config.ini") from None
+    value = re.search(rf"(?m)^\s*{re.escape(ADMIN_KEY)}\s*[=:]\s*(.*?)\s*$", config)
+    if value and re.sub(r"\\(.)", r"\1", value.group(1)) == admin and not allow_default:
+        raise OperationError("this CSE is configured to send the administrator identity with "
+                             "every notification; create a copy with prepare-cse")
+    return marker is not None
 
 
 # Helpers --------------------------------------------------------------------------
@@ -269,24 +377,25 @@ _SEPARATE = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name =
              else {"start_new_session": True})
 
 
-def launch(name: str, command, env: dict, cwd: Path):
+def launch(children: list, name: str, command, env: dict, cwd: Path) -> None:
+    """Start a process and add it to children, so that every started one is also stopped."""
     RUNTIME.mkdir(parents=True, exist_ok=True)
     # Logs can contain identities, and children write their own files: owner only.
     previous = os.umask(0o077)
     try:
         path = RUNTIME / f"{name}.log"
-        with open(path, "ab") as log:
+        with SIGNALS.hold(), open(path, "ab") as log:
             path.chmod(0o600)
             # A separate session keeps Ctrl+C away from the children, so they are still
             # running when they are asked to pause.
             process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=subprocess.STDOUT, **_SEPARATE)
+            children.append((name, process))
     except OSError as exc:
         raise OperationError(f"cannot launch {name}: {type(exc).__name__}") from None
     finally:
         os.umask(previous)
     print(f"launched {name}; log: runtime/platform/{name}.log")
-    return name, process
 
 
 def split_command(text: str) -> list:
@@ -397,32 +506,24 @@ def cmd_start(args):
         raise ConfigError("polling requires TEST_MODE=true")
     if test_mode == "true" and token("TEST_TOKEN") == internal:
         raise ConfigError("TEST_TOKEN and INTERNAL_TOKEN must differ")
-    if args.cse_home:
-        try:
-            marker = (args.cse_home / MARKER).read_text(encoding="utf-8")
-        except OSError:
-            marker = None
-        if marker not in (None, MARKER_TEXT):
-            raise OperationError("this CSE copy was prepared by an older version and its "
-                                 "administrator identity may be known to subscribers; create new "
-                                 "identities with nf.py env and a new copy with prepare-cse")
+    dedicated = bool(args.cse_home) and check_copy(
+        args.cse_home, platform.identities["ADMIN"].originator, args.allow_default_admin)
     STOP_FILE.unlink(missing_ok=True)
     services = {"controller": settings["controller_url"], "device": settings["device_url"]}
     children = []
     running = False  # from the start request until this command hands over or pauses
-    old_handlers = catch_signals()
     try:
         if args.cse_home:
             home = args.cse_home.resolve()
-            children.append(launch("cse", cse_command(home), role_env("CSE"), home))
+            launch(children, "cse", cse_command(home), role_env("CSE"), home)
         wait_for("CSE", lambda: platform.admin.get_resource(""), args.timeout, children)
-        if args.cse_home and (args.cse_home / MARKER).is_file():
+        if dedicated:
             print("\n".join(platform.harden_builtin()))
         warn_builtin(platform)
         print("\n".join(platform.initialize()))
         for name, command in (("device", args.device_cmd), ("controller", args.controller_cmd)):
             if command:
-                children.append(launch(name, split_command(command), role_env(name.upper()), ROOT))
+                launch(children, name, split_command(command), role_env(name.upper()), ROOT)
         for name, origin in services.items():
             wait_for(f"{name} callback",
                      lambda: call("GET", origin + "/healthz", timeout=1)["callback_ready"] is True,
@@ -455,28 +556,11 @@ def cmd_start(args):
         if not running:
             raise OperationError("interrupted before the run started") from None
     finally:
-        # A second signal must not cut the shutdown short; every step below is bounded.
-        for number in old_handlers:
-            signal.signal(number, signal.SIG_IGN)
+        SIGNALS.ignore()  # every step below is bounded
         if running:
             pause_all(settings, internal)
         shut_down(children)
         STOP_FILE.unlink(missing_ok=True)
-        for number, handler in old_handlers.items():
-            signal.signal(number, handler)
-
-
-def catch_signals() -> dict:
-    """Turn SIGTERM and SIGHUP (closed terminal) into the same orderly exit as Ctrl+C."""
-    def interrupt(number, frame):
-        raise Interrupted
-
-    previous = {signal.SIGINT: signal.getsignal(signal.SIGINT)}
-    for name in ("SIGTERM", "SIGHUP"):
-        number = getattr(signal, name, None)
-        if number is not None:
-            previous[number] = signal.signal(number, interrupt)
-    return previous
 
 
 def cmd_stop(args):
@@ -578,7 +662,11 @@ def main(argv=None) -> int:
             values = dict(os.environ)
             load_env_file(args.env_file, values)
             os.environ.update(values)
-        args.function(args)
+        with SIGNALS:
+            args.function(args)
+    except KeyboardInterrupt:
+        print("error: interrupted", file=sys.stderr)
+        return 1
     except (ConfigError, OperationError, ProvisionError, OM2MError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -140,6 +140,21 @@ def main() -> int:
     except OM2MError as exc:
         note("S04", "identity binding", "PASS" if exc.http_status in (401, 403) else "INCONCLUSIVE",
              f"http={exc.http_status} rsc={exc.rsc}")
+    # A resource's pi is its parent's ID. For an AE's containers that is the AE-ID, which is
+    # also the string that the AE sends as its originator.
+    for owner, container in (("DEVICE", "telemetry"), ("DEVICE", "state"),
+                             ("CONTROLLER", "alarms")):
+        path = platform.path(container)
+        try:
+            seen = unwrap(clients["VIEWER"].get_resource(path), "cnt").get("pi", "")
+        except OM2MError as exc:
+            note("S04", f"VIEWER reads the {owner} identity from {path}", "INCONCLUSIVE",
+                 f"http={exc.http_status} rsc={exc.rsc}")
+            continue
+        found = platform.identities[owner].originator in str(seen)
+        note("S04", f"VIEWER reads the {owner} identity from {path}", "GAP" if found else "PASS",
+             f"pi is the {owner} originator, so a reader can act as {owner}; only the loopback "
+             "restriction prevents this" if found else "pi does not contain the originator")
     if platform.settings["cse_base_url"].startswith("https://"):
         note("S04", "CSE transport", "PASS", "TLS with certificate verification")
     else:
