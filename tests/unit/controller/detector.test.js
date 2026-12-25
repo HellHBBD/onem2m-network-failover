@@ -104,6 +104,18 @@ test('invalid current-run payload breaks the count but advances the high-water m
   assert.equal(d.observe(sample(RUN, 4, at(4), { a: bad() }), at(4)).count, 1);
 });
 
+test('a malformed sample with an already-passed sequence is ignored (B-09)', () => {
+  const d = new AnomalyDetector(RUN);
+  feed(d, [[1, { a: bad() }], [2, { a: bad() }]]);
+  const old = sample(RUN, 1, at(1));
+  delete old.paths.B;
+  assert.equal(d.observe(old, at(2)).kind, 'older');
+  assert.equal(d.count, 2);
+  delete old.sequence;                                     // sequence unknown: breaks the count
+  assert.equal(d.observe(old, at(2)).kind, 'invalid');
+  assert.equal(d.count, 0);
+});
+
 test('other runs are ignored without touching counters', () => {
   const d = new AnomalyDetector(RUN);
   feed(d, [[1, { a: bad() }]]);

@@ -1,10 +1,12 @@
 """Device Agent unit tests: lifecycle (§8), scenarios (§6), commands/ACK/state (§3, §4.4, §9)."""
+import threading
 import unittest
 
 from device_agent.agent import DeviceAgent
 from device_agent.errors import ApiError
 from device_agent.measurements import MeasurementLog
 from tests.unit.device.fakes import FakeCSE, FakeClock, FakePeer, settings
+from tests.integration.analysis_evidence import normalize
 from tests.unit.device.schema import assert_valid
 
 
@@ -273,14 +275,16 @@ class CommandTests(AgentTestCase):
         self.agent.process_commands()
         self.assertEqual(self.cse.payloads("acknowledgements"), [])
 
-    def test_command_deferred_when_controller_not_ready(self):
-        self.start_run()
-        self.tick()
-        self.send_command()
-        self.peer.response = {"callback_ready": True, "run_ready": False, "run_id": "run-1"}
-        self.assertEqual(self.agent.process_commands(), 0)
-        self.assertEqual(self.cse.payloads("acknowledgements"), [])
-        self.assertEqual(self.tick()[0]["active_path"], "A")
+    def test_failed_probe_before_execution_pauses_without_executing(self):  # B-05, §8
+        for response in (TimeoutError(), {"callback_ready": True, "run_ready": False, "run_id": "run-1"}):
+            self.start_run()
+            self.tick()
+            self.send_command(command_id=f"cmd-{type(response).__name__}")
+            self.peer.response = response
+            self.assertEqual(self.agent.process_commands(), 0)
+            self.assertEqual(self.cse.payloads("acknowledgements"), [])
+            self.assertEqual(self.agent.active_path, "A")
+            self.assertFalse(self.agent.healthz()["run_ready"])
 
     def test_old_command_cannot_change_new_run(self):  # F13
         self.start_run("run-1")
@@ -306,8 +310,129 @@ class CommandTests(AgentTestCase):
         self.send_command()
         self.cse.fail_list = True
         self.assertEqual(self.agent.process_commands(), 0)
+        self.assertEqual(self.cse.list_calls, 3)          # bounded
         self.cse.fail_list = False
         self.assertEqual(self.agent.process_commands(), 1)
+
+    def test_one_failed_read_does_not_lose_the_command(self):  # B-05
+        self.start_run()
+        self.tick()
+        self.send_command()
+        self.cse.fail_next_lists = 1
+        self.assertEqual(self.agent.process_commands(), 1)
+        self.assertEqual(self.cse.payloads("acknowledgements")[-1]["status"], "SUCCESS")
+
+    def test_retry_stops_when_the_run_is_paused(self):
+        self.start_run()
+        self.tick()
+        self.send_command()
+        self.cse.fail_next_lists = 1
+        self.cse.on_list = self.agent.pause
+        self.assertEqual(self.agent.process_commands(), 0)
+        self.assertEqual(self.cse.list_calls, 1)
+
+    def test_run_change_during_the_probe_blocks_the_switch(self):
+        self.start_run()
+        self.tick()
+        self.send_command()
+        ready = dict(self.peer.response)
+
+        def pause_then_answer():
+            self.agent.pause()
+            return ready
+        self.peer.healthz = pause_then_answer
+        self.assertEqual(self.agent.process_commands(), 0)
+        self.assertEqual(self.agent.active_path, "A")
+        self.assertEqual(self.cse.payloads("acknowledgements"), [])
+
+    def test_pause_after_sampling_drops_the_sample(self):
+        run = self.start_run()
+        self.agent.apply_scenario({"run_id": run, "scenario": "PERSISTENT"})
+        record = self.log.record
+
+        def pause_on_fault(**kw):
+            if kw["stage"] == "FAULT_INJECTED":
+                self.agent.pause()
+            return record(**kw)
+        self.log.record = pause_on_fault
+        self.assertIsNone(self.tick()[0])
+        self.assertEqual(self.cse.payloads("telemetry"), [])
+
+    def test_prepare_waits_for_a_running_command(self):  # F13
+        self.start_run()
+        self.tick()
+        self.send_command()
+        publishing, release = threading.Event(), threading.Event()
+        create = self.cse.create_cin
+
+        def slow_create(container, payload):
+            if container == "state" and payload["active_path"] == "B":
+                publishing.set()
+                release.wait(5)
+            return create(container, payload)
+        self.cse.create_cin = slow_create
+        worker = threading.Thread(target=self.agent.process_commands)
+        worker.start()
+        self.assertTrue(publishing.wait(5))
+        self.agent.pause()
+        preparing = threading.Thread(target=self.agent.prepare, args=("run-2",))
+        preparing.start()
+        preparing.join(0.2)
+        self.assertTrue(preparing.is_alive())
+        self.assertNotIn("run-2", [s["run_id"] for s in self.cse.payloads("state")])
+        release.set()
+        worker.join(5)
+        preparing.join(5)
+        self.assertEqual([s["run_id"] for s in self.cse.payloads("state")], ["run-1", "run-1", "run-2"])
+        self.assertEqual(self.agent.active_path, "A")
+
+    def test_pause_during_prepare_is_not_overridden(self):
+        self.agent.pause()
+        create = self.cse.create_cin
+
+        def pause_then_create(container, payload):
+            self.agent.pause()
+            return create(container, payload)
+        self.cse.create_cin = pause_then_create
+        with self.assertRaises(ApiError) as ctx:
+            self.agent.prepare("run-1")
+        self.assertEqual(ctx.exception.status, 409)
+        with self.assertRaises(ApiError):
+            self.agent.resume("run-1")
+
+    def test_http_attempts_carry_run_class_and_scope(self):  # B-02
+        attempts = self.agent.attempts
+        for name in ("create_cin", "list_cins"):
+            original = getattr(self.cse, name)
+
+            def send(*args, _original=original, _name=name):
+                attempts.on_cse_request({"attempt_id": f"a{len(attempts.records)}", "started_at_ms": 1,
+                                         "method": "X", "operation": _name, "target": args[0]})
+                return _original(*args)
+            setattr(self.cse, name, send)
+        answer = self.peer.healthz
+
+        def probe():
+            attempts.on_peer_request({"attempt_id": f"a{len(attempts.records)}", "started_at_ms": 1,
+                                      "method": "GET", "target": "/healthz"})
+            return answer()
+        self.peer.healthz = probe
+        self.start_run()
+        self.tick()
+        self.cse.fail_next_lists = 1
+        self.send_command()
+        self.agent.process_commands()
+        self.start_run("run-2")
+        rows = [(r["receiver"], r["class"], r["scope"], r["run_id"]) for r in attempts.records]
+        trial = ("trial", "run-1")
+        self.assertEqual(rows, [
+            ("cse", "command_ack_state", "startup", "run-1"), ("controller", "peer_readiness", *trial),
+            ("cse", "telemetry_publication", *trial), ("cse", "other", "trial", None),  # the test's own command
+            ("cse", "authoritative_retrieval", *trial), ("cse", "authoritative_retrieval", *trial),  # retry
+            ("controller", "peer_readiness", *trial), ("cse", "command_ack_state", *trial),
+            ("cse", "command_ack_state", *trial), ("cse", "command_ack_state", "reset", "run-2"),
+            ("controller", "peer_readiness", "trial", "run-2")])
+        normalize({"http_attempts": attempts.records})    # accepted by C's analysis
 
 
 if __name__ == "__main__":

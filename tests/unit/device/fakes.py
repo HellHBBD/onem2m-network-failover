@@ -21,6 +21,9 @@ class FakeClock:
         self.now += ms
         self.mono += ms
 
+    def sleep(self, seconds):
+        self.advance(int(seconds * 1000))
+
 
 class FakeCSE:
     """Implements the subset of OM2MClient used by the device (python-api.md)."""
@@ -30,6 +33,9 @@ class FakeCSE:
         self.containers = {k: [] for k in ("telemetry", "commands", "acknowledgements", "state", "alarms", "audit")}
         self.fail = set()          # container names whose create_cin raises
         self.fail_list = False
+        self.fail_next_lists = 0
+        self.list_calls = 0
+        self.on_list = None        # called at the start of every list_cins
         self._n = 0
 
     def create_cin(self, container, payload):
@@ -42,6 +48,12 @@ class FakeCSE:
         return rec
 
     def list_cins(self, container, limit=1000):
+        self.list_calls += 1
+        if self.on_list:
+            self.on_list()
+        if self.fail_next_lists:
+            self.fail_next_lists -= 1
+            raise RuntimeError("simulated CSE failure")
         if self.fail_list:
             raise RuntimeError("simulated CSE failure")
         return list(reversed(self.containers[container]))[:limit]
@@ -69,7 +81,7 @@ def settings(**overrides):
         consecutive_abnormal_samples=3, freshness_ms=3000, ack_timeout_ms=5000,
         mni={"telemetry": 600, "commands": 200, "acknowledgements": 200, "state": 100,
              "alarms": 200, "audit": 1000},
-        test_mode=True, internal_token="internal-secret", test_token="test-secret",
+        test_mode=True, internal_token="internal-secret",
     )
     base.update(overrides)
     return SimpleNamespace(**base)

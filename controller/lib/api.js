@@ -46,6 +46,12 @@ function createApi(core, { testMode, testToken, internalToken, clock }) {
     return Array.isArray(v) ? v[0] : v;
   };
 
+  const requireToken = (expected, headers, name, path) => {
+    if (tokenOk(expected, header(headers, name))) return;
+    core.recordRejection('SECURITY_TOKEN_REJECTED', `POST ${path}: missing or invalid ${name}`);
+    throw errors.unauthorized();
+  };
+
   async function route(req) {
     const { method, path, query, headers } = req;
     if (method === 'GET') {
@@ -60,10 +66,13 @@ function createApi(core, { testMode, testToken, internalToken, clock }) {
         try {
           body = parseBody(req.body);
         } catch (e) {
-          return { status: 400, body: null };
+          body = undefined;
         }
         const n = classify(body);
-        if (n.kind === 'invalid') return { status: 400, body: null };
+        if (n.kind === 'invalid') {
+          core.recordRejection('SECURITY_CALLBACK_REJECTED', `POST ${path}: not a oneM2M notification`);
+          return { status: 400, body: null };
+        }
         if (n.kind === 'event') {
           const receivedAtMs = req.receivedAtMs != null ? req.receivedAtMs : clock.nowMs();
           // Processing is serialized in the core; respond to the CSE immediately.
@@ -75,7 +84,7 @@ function createApi(core, { testMode, testToken, internalToken, clock }) {
       if (path === '/api/test/reset' || path === '/api/test/scenario') {
         // OpenAPI order: test mode, token, body, then lifecycle/readiness checks in the core.
         if (!testMode) throw errors.testDisabled();
-        if (!tokenOk(testToken, header(headers, 'x-test-token'))) throw errors.unauthorized();
+        requireToken(testToken, headers, 'x-test-token', path);
         const body = parseBody(req.body);
         if (path === '/api/test/reset') {
           if (!isEmptyObject(body)) throw errors.invalid('body must be {}');
@@ -85,7 +94,7 @@ function createApi(core, { testMode, testToken, internalToken, clock }) {
         return { status: 200, body: await core.testScenario(body) };
       }
       if (path === '/internal/run/start' || path === '/internal/run/pause') {
-        if (!tokenOk(internalToken, header(headers, 'x-internal-token'))) throw errors.unauthorized();
+        requireToken(internalToken, headers, 'x-internal-token', path);
         if (!isEmptyObject(parseBody(req.body))) throw errors.invalid('body must be {}');
         return { status: 200, body: path.endsWith('start') ? await core.start() : await core.pause() };
       }

@@ -138,7 +138,8 @@ def make_handler(runtime: DeviceRuntime):
         def _notify(self, raw: bytes):
             try:
                 kind = notifications.classify(raw)
-            except ValueError:
+            except ValueError as exc:
+                log.warning("rejected callback %s: %s", self.path, exc)
                 self._send(400)
                 return
             if kind == notifications.EVENT:
@@ -147,6 +148,7 @@ def make_handler(runtime: DeviceRuntime):
 
         def _internal(self, raw: bytes):
             if not _token_ok(settings.internal_token, self.headers.get("X-Internal-Token")):
+                log.warning("rejected %s: missing or invalid X-Internal-Token", self.path)
                 raise errors.unauthorized()
             body = self._json_body(raw)
             if self.path == "/internal/test/scenario":

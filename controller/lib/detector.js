@@ -64,9 +64,11 @@ class AnomalyDetector {
     }
     const prevCount = this.count;
     if (!isTelemetry(payload)) {
-      this.count = 0;
       const seq = payload.sequence;
-      if (Number.isInteger(seq) && seq > this.highWater) this.highWater = seq;
+      const known = Number.isInteger(seq) && seq >= 1;
+      if (known && seq <= this.highWater) return { kind: 'older' }; // already passed: ignore (§4.2)
+      this.count = 0;
+      if (known) this.highWater = seq;
       return { kind: 'invalid', reason: 'structure', broke: prevCount > 0 };
     }
 

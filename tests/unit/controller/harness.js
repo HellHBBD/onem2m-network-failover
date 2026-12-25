@@ -61,6 +61,7 @@ class FakeCSE {
     this.c = { telemetry: [], commands: [], acknowledgements: [], state: [], alarms: [], audit: [] };
     this.n = 0;
     this.down = false;
+    this.lists = [];   // container of every listCins call
   }
 
   _check() {
@@ -86,6 +87,7 @@ class FakeCSE {
   }
 
   listCins(container, limit = 1000) {
+    this.lists.push(container);
     const err = this._check();
     if (err) return err;
     return Promise.resolve([...this.c[container]].reverse().slice(0, limit));
@@ -136,10 +138,12 @@ function makeCore({ mode = 'notification', testMode = true } = {}) {
   const device = new FakeDevice(cse, time);
   const measurements = new MeasurementLog(null);
   let n = 0;
+  const journal = [];
   const core = new ControllerCore({ settings: SETTINGS, cse, device, clock: time.clock, timers: time.api,
-    newId: (p) => `${p}-${++n}`, measurements, testMode, acquisitionMode: mode });
+    newId: (p) => `${p}-${++n}`, measurements,
+    journal: (kind, rec) => journal.push({ kind, ...rec }), testMode, acquisitionMode: mode });
   core.callbackReady = true;
-  return { core, time, cse, device, measurements };
+  return { core, time, cse, device, measurements, journal };
 }
 
 const healthy = () => ({ latency_ms: 20, packet_loss_pct: 0, status: 'UP' });

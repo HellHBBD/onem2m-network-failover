@@ -82,6 +82,24 @@ test('notification callbacks: verification only, invalid 400, event triggers ret
   assert.equal(h.core.statusSnapshot().latest_telemetry.sequence, 1);
 });
 
+test('rejected tokens and callbacks are audited without secrets, limited per kind (B-11, S07)', async () => {
+  const h = setup();
+  await h.core.start();
+  for (let i = 0; i < 5; i++) {
+    await h.call('POST', '/internal/run/pause', { body: {}, headers: { 'x-internal-token': 'guess-123' } });
+    await h.call('POST', '/api/test/reset', { body: {}, headers: { 'x-test-token': 'guess-123' } });
+    await h.call('POST', '/notify/ack', { body: { secret: 'guess-123' } });
+  }
+  await h.core.onTelemetryNotification('/in-cse/cin-unknown', h.time.now);
+  await settle(h.core);
+  const audit = h.cse.payloads('audit').filter((a) => a.action.startsWith('SECURITY_'));
+  assert.deepEqual(audit.map((a) => a.action), ['SECURITY_TOKEN_REJECTED', 'SECURITY_TOKEN_REJECTED',
+    'SECURITY_CALLBACK_REJECTED', 'SECURITY_CALLBACK_UNVERIFIED']);
+  assert.ok(audit.every((a) => a.actor === 'unauthenticated'));
+  assert.equal(h.journal.filter((j) => j.kind === 'audit' && j.container === null).length, 16);
+  assert.ok(!JSON.stringify([h.cse.c, h.journal]).includes('guess-123'));
+});
+
 test('unknown routes are 404', async () => {
   const h = setup();
   assert.equal((await h.call('GET', '/nope')).status, 404);

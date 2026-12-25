@@ -204,17 +204,22 @@ test('ACK_NOTIFY_DROP: UNKNOWN at 5 s, then late SUCCESS from CSE query (F14)', 
   assert.ok(h.core.eventHistory(100).items.some((e) => e.message.includes('late confirmation')));
 });
 
-test('state reverting to A after success revokes it to UNKNOWN (F15)', async () => {
+test('state reverting to A after success revokes it to UNKNOWN (F15, B-03)', async () => {
   const h = await started();
   for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
   const cmd = await deviceExecutes(h);
+  await publish(h, 4, { active: 'B' });
+  const reads = h.cse.lists.filter((c) => c === 'state').length;
+  await publish(h, 5, { active: 'B' });
+  assert.equal(h.cse.lists.filter((c) => c === 'state').length, reads, 'no extra reads while they agree');
   assert.equal(status(h).control_status, 'SUCCESS');
   await h.time.advance(200, h.core);
   await h.cse.createCin('state', { run_id: cmd.run_id, active_path: 'A', last_command_id: null,
     timestamp: new Date(h.time.now).toISOString() });
-  await h.core._refreshStates(h.core.generation);
+  await publish(h, 6, { active: 'A' });                       // telemetry now disagrees
   const s = status(h);
   assert.equal(s.control_status, 'UNKNOWN');
+  assert.equal(s.active_path, 'A');
   assert.equal(s.pending_command_id, cmd.command_id);
   assert.equal(h.cse.payloads('commands').length, 1);
 });
@@ -325,4 +330,256 @@ test('healthy telemetry history and events are run-scoped and limited (F21)', as
   for (let i = 1; i <= 4; i++) await publish(h, i, healthy());
   assert.deepEqual(h.core.telemetryHistory(2).items.map((x) => x.sequence), [3, 4]);
   assert.equal(h.core.eventHistory(1).items.length, 1);
+});
+
+test('a reset that fails because the Device is down needs an operator start (B-04, F19)', async () => {
+  const h = await started();
+  const { pause } = h.device;
+  h.device.pause = async () => { throw new Error('ECONNREFUSED'); };
+  await assert.rejects(h.core.testReset(), { code: 'DEPENDENCY_UNAVAILABLE' });
+  h.device.pause = pause;                                      // the Device is back
+  await assert.rejects(h.core.testReset(), { code: 'NOT_READY' });
+  await h.core.start();
+  await h.core.testReset();
+});
+
+test('a Device restarted between runs cannot be adopted by a test reset (B-04)', async () => {
+  const h = await started();
+  await h.core.pause();
+  h.device.runId = null;                                       // fresh process
+  await assert.rejects(h.core.testReset(), { code: 'DEPENDENCY_UNAVAILABLE' });
+  assert.equal(h.core.resetEligible, false);
+});
+
+test('a CSE failure during reset keeps the reset available', async () => {
+  const h = await started();
+  const { getLatest } = h.cse;
+  h.cse.getLatest = async () => { throw new Error('CSE unavailable'); };
+  await assert.rejects(h.core.testReset(), { code: 'DEPENDENCY_UNAVAILABLE' });
+  h.cse.getLatest = getLatest;
+  assert.equal((await h.core.testReset()).ready, true);
+});
+
+test('a pause during start is not overridden (B-08)', async () => {
+  const h = makeCore();
+  const { healthz } = h.device;
+  h.device.healthz = async () => {
+    const r = await healthz.call(h.device);
+    assert.deepEqual(await h.core.pause(), { paused: true });
+    return r;
+  };
+  await assert.rejects(h.core.start(), { code: 'NOT_READY' });
+  assert.equal(h.core.ready, false);
+  assert.equal(h.device.ready, false);
+});
+
+test('deadline timer firing at exactly 5000 ms is rescheduled (B-06)', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  h.time.mono = h.core.run.reconciler.t2Mono + 5000;
+  h.time.timers = [];                                          // the original timer has fired
+  await h.core._onDeadline(h.core.generation);
+  assert.equal(status(h).control_status, 'PENDING');
+  await h.time.advance(1, h.core);
+  assert.equal(status(h).control_status, 'UNKNOWN');
+});
+
+test('data that expires during the peer check sends no command (B-07)', async () => {
+  const h = await started();
+  await publish(h, 1, { a: bad() });
+  await publish(h, 2, { a: bad() });
+  const { healthz } = h.device;
+  const slow = async () => { h.time.now += 900; return healthz.call(h.device); };
+  await h.time.advance(1000, h.core);
+  h.device.healthz = slow;
+  const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 3, h.time.now, { a: bad(), bAgeMs: 2900 }));
+  await h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  await settle(h.core);
+  assert.equal(h.cse.payloads('commands').length, 0);
+  h.device.healthz = healthz;
+  await publish(h, 4, { a: bad() });                          // the run can still switch later
+  assert.equal(h.cse.payloads('commands').length, 1);
+});
+
+test('a failed probe before the command sends nothing and closes the gate', async () => {
+  const h = await started();
+  await publish(h, 1, { a: bad() });
+  await publish(h, 2, { a: bad() });
+  await h.time.advance(1000, h.core);
+  h.device.healthy = false;
+  const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 3, h.time.now, { a: bad() }));
+  await h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  await settle(h.core);
+  assert.equal(h.cse.payloads('commands').length, 0);
+  assert.equal(h.core.ready, false);
+});
+
+test('a query answered after a reset cannot touch the new run (F13)', async () => {
+  const h = await started();
+  await publish(h, 1, { a: bad() });
+  const orig = h.cse.listCins.bind(h.cse);
+  let release;
+  h.cse.listCins = (c, l) => new Promise((r) => { release = () => { h.cse.listCins = orig; r(orig(c, l)); }; });
+  const pending = h.core.onTelemetryNotification(null, h.time.now);
+  await settle();
+  const { run_id: runId } = await h.core.testReset();
+  // The late answer even contains a sample of the new run.
+  await h.cse.createCin('telemetry', sample(runId, 1, h.time.now, { a: bad() }));
+  release();
+  await pending;
+  assert.equal(h.core.run.detector.count, 0);
+  assert.equal(status(h).latest_telemetry, null);
+});
+
+test('at most three reconciliation rounds after a timeout', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  await deviceExecutes(h, { ack: false });
+  const before = h.cse.lists.filter((c) => c === 'acknowledgements').length;
+  await h.time.advance(30000, h.core);
+  assert.equal(h.cse.lists.filter((c) => c === 'acknowledgements').length - before, 3);
+});
+
+test('State that becomes visible after the ACK is found before the deadline', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  const orig = h.cse.listCins.bind(h.cse);
+  h.cse.listCins = (c, l) => (c === 'state' ? Promise.resolve([]) : orig(c, l));
+  await deviceExecutes(h);
+  assert.equal(status(h).control_status, 'PENDING');
+  h.cse.listCins = orig;
+  await h.time.advance(400, h.core);
+  assert.equal(status(h).control_status, 'SUCCESS');
+  assert.ok(!stages(h).includes('CONTROL_TIMEOUT'));
+});
+
+test('scenario and lifecycle operations exclude each other (409)', async () => {
+  const h = await started();
+  const body = { run_id: h.core.runId, scenario: 'NORMAL' };
+  const { scenario } = h.device;
+  let answer;
+  h.device.scenario = () => {
+    h.device.scenario = scenario;                              // only the first call is held
+    return new Promise((r) => { answer = r; });
+  };
+  const first = h.core.testScenario(body);
+  await assert.rejects(h.core.testScenario(body), { code: 'CONFLICT' });
+  await assert.rejects(h.core.testReset(), { code: 'CONFLICT' });
+  await assert.rejects(h.core.start(), { code: 'CONFLICT' });
+  answer({ ...body, applied_at: '2026-01-01T00:00:00.000Z' });
+  await first;
+  const reset = h.core.testReset();
+  await assert.rejects(h.core.testScenario(body), { code: 'CONFLICT' });
+  await reset;
+});
+
+test('duplicate notifications share queries (B-10)', async () => {
+  const h = await started();
+  await h.time.advance(1000, h.core);
+  const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 1, h.time.now));
+  const before = h.cse.lists.length;
+  await Promise.all(Array.from({ length: 500 }, () => h.core.onTelemetryNotification(rec.resource_id, h.time.now)));
+  assert.equal(h.cse.lists.length - before, 1);
+  assert.equal(status(h).latest_telemetry.sequence, 1);
+  await h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  assert.equal(h.cse.lists.length - before, 1);
+});
+
+test('during a query, a duplicate adds no query and a new CIN adds one (B-10)', async () => {
+  const h = await started();
+  await h.time.advance(1000, h.core);
+  const orig = h.cse.listCins.bind(h.cse);
+  let answer;
+  const holdNextQuery = () => {
+    h.cse.listCins = (c, l) => {
+      h.cse.listCins = orig;
+      const records = orig(c, l);                              // what the CSE holds at this moment
+      return new Promise((r) => { answer = () => r(records); });
+    };
+  };
+  const add = (seq) => h.cse.createCin('telemetry', sample(h.core.runId, seq, h.time.now));
+  const notify = (rec) => h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  const before = h.cse.lists.length;
+
+  const one = await add(1);
+  holdNextQuery();
+  let pending = [notify(one)];
+  await settle();                                              // the query is now in flight
+  pending.push(notify(one));
+  answer();
+  await Promise.all(pending);
+  assert.equal(h.cse.lists.length - before, 1);
+
+  const two = await add(2);
+  holdNextQuery();
+  pending = [notify(two)];
+  await settle();
+  pending.push(notify(await add(3)));                          // not in the answer on its way
+  answer();
+  await Promise.all(pending);
+  assert.equal(h.cse.lists.length - before, 3);
+  assert.equal(status(h).latest_telemetry.sequence, 3);
+});
+
+test('a failed retrieval is retried a bounded number of times (F12)', async () => {
+  const h = await started();
+  await h.time.advance(1000, h.core);
+  const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 1, h.time.now));
+  h.cse.down = true;
+  await h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  h.cse.down = false;
+  await h.time.advance(300, h.core);
+  assert.equal(status(h).latest_telemetry.sequence, 1);
+  h.cse.down = true;
+  const before = h.cse.lists.length;
+  await h.core.onTelemetryNotification('cin999999', h.time.now);
+  await h.time.advance(900, h.core);
+  assert.equal(h.cse.lists.length - before, 3);
+});
+
+test('CIN creates never overlap within a container (B-15)', async () => {
+  const h = await started();
+  const active = {};
+  let overlap = 0;
+  h.cse.createCin = async (c) => {
+    active[c] = (active[c] || 0) + 1;
+    if (active[c] > 1) overlap += 1;
+    await new Promise((r) => setTimeout(r, 2));
+    active[c] -= 1;
+  };
+  for (let i = 0; i < 5; i++) {
+    h.core._audit('TEST', `${i}`);
+    h.core._alarm('INFO', `${i}`);
+  }
+  await Promise.all(Object.values(h.core.creates));
+  assert.equal(overlap, 0);
+  assert.deepEqual(active, { audit: 0, alarms: 0 });
+});
+
+test('a failed audit write is journaled as not stored; the event is still shown', async () => {
+  const h = await started();
+  h.cse.down = true;
+  h.core._audit('TEST', 'x');
+  await settle(h.core);
+  const row = h.journal.filter((j) => j.kind === 'audit').at(-1);
+  assert.equal(row.stored, false);
+  assert.equal(row.record.action, 'TEST');
+  assert.ok(h.core.eventHistory(200).items.some((e) => e.message === 'TEST: x'));
+});
+
+test('the acquisition mode is kept out of CINs (B-12)', async () => {
+  const h = await started({ mode: 'polling' });
+  await settle(h.core);
+  assert.ok(!/polling|notification/i.test(JSON.stringify(h.cse.c)));
+  const run = h.journal.find((j) => j.kind === 'run');
+  assert.deepEqual([run.run_id, run.acquisition_mode], [h.core.runId, 'polling']);
+});
+
+test('a later scenario ends ACK_NOTIFY_DROP', async () => {
+  const h = await started();
+  await h.core.testScenario({ run_id: h.core.runId, scenario: 'ACK_NOTIFY_DROP' });
+  await h.core.testScenario({ run_id: h.core.runId, scenario: 'PERSISTENT' });
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  await deviceExecutes(h);
+  assert.equal(status(h).control_status, 'SUCCESS');
 });

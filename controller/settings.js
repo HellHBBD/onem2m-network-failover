@@ -1,11 +1,12 @@
 'use strict';
 // Node-RED settings for the Controller AE.
 // Run from the repository root:  npx node-red --settings controller/settings.js
-// Required env: INTERNAL_TOKEN (and TEST_TOKEN when TEST_MODE=true). See security-config.md.
+// Required env: ONEM2M_SETTINGS_FILE, OM2M_CONTROLLER_ORIGINATOR, INTERNAL_TOKEN (and TEST_TOKEN when TEST_MODE=true). See security-config.md.
 // Invalid configuration throws here, so Node-RED does not start (fail closed).
 
 const path = require('path');
 const { createRuntime } = require('./lib/runtime');
+const { rawBody } = require('./lib/raw-body');
 
 const runtime = createRuntime();
 const { bind_host: bindHost, controller_url: controllerUrl } = runtime.settings;
@@ -20,6 +21,7 @@ module.exports = {
   // The editor and admin API stay off unless explicitly enabled for local development.
   httpAdminRoot: process.env.NODE_RED_EDITOR === 'true' ? '/admin' : false,
   httpNodeRoot: '/',
+  httpNodeMiddleware: rawBody,                          // lib/api.js parses and validates bodies
   // Same-origin hosting of C's read-only Dashboard (dashboard/index.html at /).
   httpStatic: path.join(__dirname, '..', 'dashboard'),
   functionGlobalContext: {

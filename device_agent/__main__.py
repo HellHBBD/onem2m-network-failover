@@ -7,6 +7,7 @@ import logging
 import sys
 
 from .agent import DeviceAgent
+from .attempts import AttemptLog
 from .config import ConfigError, load_settings
 from .peer import ControllerPeer
 from .server import DeviceRuntime, serve
@@ -31,10 +32,13 @@ def main() -> int:
         logging.error("om2m.client is not available yet (owned by A); see python-api.md")
         return 2
 
+    attempts = AttemptLog()
     cse = OM2MClient(base_url=settings.cse_base_url, originator=settings.originator,
                      auth=settings.auth_headers, device_ae_name=settings.device_ae_name,
-                     controller_ae_name=settings.controller_ae_name)
-    agent = DeviceAgent(settings, cse, ControllerPeer(settings.controller_url))
+                     controller_ae_name=settings.controller_ae_name,
+                     on_request=attempts.on_cse_request)
+    peer = ControllerPeer(settings.controller_url, on_request=attempts.on_peer_request)
+    agent = DeviceAgent(settings, cse, peer, attempts=attempts)
     runtime = DeviceRuntime(agent)
     httpd = serve(runtime, settings.bind_host, settings.device_port)
     agent.callback_ready = True

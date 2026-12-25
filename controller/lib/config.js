@@ -83,12 +83,17 @@ function loadSettings(env = process.env, examplePath = EXAMPLE) {
     }
   }
 
+  const originator = (env.OM2M_CONTROLLER_ORIGINATOR || '').trim();
+  if (!originator) throw new ConfigError('OM2M_CONTROLLER_ORIGINATOR must be set');
+  if (data.cse_base_url.includes(PLACEHOLDER)) {
+    throw new ConfigError('cse_base_url is still the example placeholder; set ONEM2M_SETTINGS_FILE');
+  }
+
   const result = {
     settings: { ...data, mni: { ...mni } },
     testMode,
     acquisitionMode: mode,
-    originator: env.OM2M_CONTROLLER_ORIGINATOR || null,
-    cseConfigured: !String(data.cse_base_url).includes(PLACEHOLDER),
+    originator,
   };
   // Non-enumerable so the object can be logged or serialized without leaking secrets.
   Object.defineProperty(result, 'secrets', { value: { internalToken, testToken, auth }, enumerable: false });

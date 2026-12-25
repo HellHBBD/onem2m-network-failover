@@ -2,16 +2,18 @@
 // Controller core: lifecycle coordinator (§8), shared telemetry pipeline (§4), command issue,
 // ACK reconciliation (§9), Dashboard snapshot (§5) and test hooks (§6).
 //
-// Ports (injected so the logic runs against fakes until A's platform work is verified):
-//   cse:    createCin(container, payload) -> Promise<CINRecord>
-//           getLatest(container) -> Promise<CINRecord|null>
-//           listCins(container, limit) -> Promise<CINRecord[]>   (newest first, bounded)
-//           retrieveCin(container, ref) -> Promise<CINRecord>     (optional; verified CIN lookup)
-//   device: healthz(), pause(), prepare(runId), resume(runId), scenario(body) -> Promise<object>
+// Ports are injected so the logic can be tested against fakes:
+//   cse:    createCin(container, payload, ctx) -> Promise<CINRecord>
+//           getLatest(container, ctx) -> Promise<CINRecord|null>
+//           listCins(container, limit, ctx) -> Promise<CINRecord[]>   (newest first, bounded)
+//   device: healthz(ctx), pause(ctx), prepare(runId, ctx), resume(runId, ctx), scenario(body, ctx)
+//           rejections carry .status when the Device answered, null when it did not
+//   ctx:    { class, run_id, scope } labels the HTTP attempt records (§7)
+//   journal(kind, record): local records kept outside CINs (lib/journal.js)
 //   clock:  nowMs(), monoMs();  timers: setTimeout/clearTimeout/setInterval/clearInterval
 
 const errors = require('./errors');
-const { AnomalyDetector } = require('./detector');
+const { AnomalyDetector, pathUsable } = require('./detector');
 const { CommandReconciler } = require('./reconciler');
 const { EventLog, TelemetryHistory } = require('./events');
 const { isState, isScenarioResponse } = require('./validate');
@@ -21,6 +23,11 @@ const HINT_LOOKBACK = 10;        // bounded history query when a hint carries no
 const STATE_RECHECK_MS = 300;    // §9: bounded State re-query before the deadline
 const RECONCILE_ROUNDS = 3;      // §9: after timeout, at most 3 rounds, 1 s apart
 const RECONCILE_GAP_MS = 1000;
+const HINT_ATTEMPTS = 3;         // bounded re-reads when a hinted retrieval fails
+const HINT_RETRY_MS = 300;
+const MAX_HINTS = 100;           // distinct references waiting for one query
+const MAX_PENDING_RECORDS = 200; // audit/alarm CINs waiting for the CSE
+const REJECTION_GAP_MS = 10000;  // one audit CIN per kind of rejection in this period
 
 class SerialQueue {
   constructor(onError) {
@@ -40,15 +47,22 @@ const silentLog = { info() {}, warn() {}, error() {} };
 
 class ControllerCore {
   constructor({ settings, cse, device, clock = systemClock, timers = defaultTimers, newId, measurements,
-    log = silentLog, testMode = false, acquisitionMode = 'notification' }) {
+    journal = () => {}, log = silentLog, testMode = false, acquisitionMode = 'notification' }) {
     this.s = settings;
     this.cse = cse;
     this.device = device;
     this.clock = clock;
     this.timers = timers;
     this.newId = newId;
-    this.measure = (rec) => measurements.record(rec);
     this.log = log;
+    this.journal = journal;
+    this.measure = (rec) => {
+      try {
+        measurements.record(rec);
+      } catch (e) {
+        this.log.error(`measurement not written: ${e.message}`); // never interrupts control
+      }
+    };
     this.testMode = testMode;
     this.mode = acquisitionMode;
     this.queue = new SerialQueue((e) => this.log.error(`pipeline error: ${e && e.stack ? e.stack : e}`));
@@ -62,7 +76,10 @@ class ControllerCore {
     this.startedOk = false;        // this process completed an operator start at least once
     this.resetEligible = false;    // revoked on peer failure until A re-verifies and starts
     this.dependencyFailure = null;
+    this.pauseCount = 0;           // lets a start notice a pause that arrived meanwhile
     this.handles = [];
+    this.creates = {};             // container -> tail of its CREATE chain
+    this.pendingRecords = 0;
   }
 
   // ------------------------------------------------------------------ helpers
@@ -92,7 +109,8 @@ class ControllerCore {
       commandIssued: false,
       processedTelemetry: new Set(),
       processedAcks: new Set(),
-      received: new Set(),
+      hints: { telemetry: { refs: new Map(), job: null }, acknowledgements: { refs: new Map(), job: null } },
+      rejections: new Map(),
       bAlarmed: false,
       dropAckNotify: false,
       ackNotifyDropFor: null,
@@ -131,39 +149,90 @@ class ControllerCore {
     return h;
   }
 
-  async _safePause() {
+  _ctx(cls, scope = 'trial', runId = this.runId) {
+    return { class: cls, run_id: runId, scope };
+  }
+
+  /** No answer means the peer may have failed: only an operator start may continue (§8). */
+  _notePeerError(e) {
+    if (e.status == null) this.resetEligible = false;
+  }
+
+  async _safePause(scope) {
     try {
-      await this.device.pause();
+      await this.device.pause(this._ctx('peer_readiness', scope));
     } catch (e) {
+      this._notePeerError(e);
       this.log.warn(`device pause failed: ${e.message}`);
     }
   }
 
   // --------------------------------------------------------- records (§3, §5)
+  /** One CREATE at a time per container: overlapping creates corrupt OM2M's cni (§2). */
+  _create(container, payload, cls) {
+    const ctx = this._ctx(cls, 'trial', payload.run_id);
+    const done = (this.creates[container] || Promise.resolve())
+      .then(() => this.cse.createCin(container, payload, ctx));
+    this.creates[container] = done.catch(() => {});
+    return done;
+  }
+
+  /** Store an audit/alarm CIN. The local journal says whether the CSE really holds it. */
+  _store(container, record) {
+    const outcome = (error) => {
+      this.journal('audit', { container, stored: !error, error: error || null, record });
+      if (error) this.log.warn(`${container} record not stored in the CSE: ${error}`);
+    };
+    if (this.pendingRecords >= MAX_PENDING_RECORDS) {
+      outcome('too many records waiting');
+      return;
+    }
+    this.pendingRecords += 1;
+    this._create(container, record, 'audit_alarm')
+      .then(() => outcome(null), (e) => outcome(e.message))
+      .finally(() => { this.pendingRecords -= 1; });
+  }
+
   _alarm(severity, reason) {
     const r = this.run;
     if (!r) return;
     const rec = { run_id: r.runId, alarm_id: this.newId('alm'), severity, reason, timestamp: isoMs(this.clock.nowMs()) };
     r.events.addAlarm(rec);
     this._touch();
-    this.cse.createCin('alarms', rec).catch((e) => this.log.warn(`alarm not stored: ${e.message}`));
+    this._store('alarms', rec);
   }
 
-  _audit(action, result, commandId = null) {
+  _audit(action, result, commandId = null, actor = 'controller') {
     const r = this.run;
     if (!r) return;
-    const rec = { run_id: r.runId, event_id: this.newId('aud'), actor: 'controller', action, result,
+    const rec = { run_id: r.runId, event_id: this.newId('aud'), actor, action, result,
       timestamp: isoMs(this.clock.nowMs()), command_id: commandId };
     r.events.addAudit(rec);
     this._touch();
-    this.cse.createCin('audit', rec).catch((e) => this.log.warn(`audit not stored: ${e.message}`));
+    this._store('audit', rec);
+  }
+
+  /**
+   * Record a refused callback or token (S07). Every one is journaled locally; the audit CIN is
+   * limited per kind so a flood cannot evict real audit evidence. detail must hold no secrets.
+   */
+  recordRejection(action, detail) {
+    const run = this.run;
+    this.journal('audit', { container: null, stored: false, error: null, record: { run_id: this.runId,
+      actor: 'unauthenticated', action, result: `rejected: ${detail}`, timestamp: isoMs(this.clock.nowMs()) } });
+    if (!run) return;
+    const key = `${action} ${detail}`;
+    const now = this.clock.monoMs();
+    if (run.rejections.has(key) && now - run.rejections.get(key) < REJECTION_GAP_MS) return;
+    run.rejections.set(key, now);
+    this._audit(action, `rejected: ${detail}`, null, 'unauthenticated');
   }
 
   // ---------------------------------------------------------- lifecycle (§8)
   async start() {
     if (this.busy) throw errors.conflict('a lifecycle or scenario operation is in progress');
     if (this.ready) throw errors.conflict('run is already ready');
-    return this._coordinate();
+    return this._coordinate('startup');
   }
 
   async testReset() {
@@ -171,56 +240,77 @@ class ControllerCore {
     if (!this.startedOk || !this.resetEligible) {
       throw errors.notReady('operator start is required (cold start or peer failure)');
     }
-    return this._coordinate();
+    return this._coordinate('reset');
   }
 
   async pause() {
+    this.pauseCount += 1;
     this._closeGate();
     try {
-      const r = await this.device.pause();
+      const r = await this.device.pause(this._ctx('peer_readiness', 'reset'));
       if (!r || r.paused !== true) throw new Error('unexpected pause response');
     } catch (e) {
+      this._notePeerError(e);
       throw errors.dependencyUnavailable(`device pause failed: ${e.message}`);
     }
     return { paused: true };
   }
 
-  async _coordinate() {
+  async _coordinate(scope) {
     this.busy = true;
+    const pauses = this.pauseCount;
+    const checkPause = () => {
+      if (this.pauseCount !== pauses) throw errors.notReady('paused while the run was being coordinated');
+    };
     try {
       this._closeGate();
-      const step = async (label, fn, check) => {
+      const step = async (label, fn, check, peer = true) => {
         let r;
         try {
           r = await fn();
         } catch (e) {
+          if (peer) this._notePeerError(e);
+          checkPause();
           throw errors.dependencyUnavailable(`${label} failed: ${e.message}`);
         }
-        if (!check(r)) throw errors.dependencyUnavailable(`${label} returned an unexpected response`);
+        checkPause();
+        if (!check(r)) {
+          if (peer) this.resetEligible = false;
+          throw errors.dependencyUnavailable(`${label} returned an unexpected response`);
+        }
         return r;
       };
-      await step('device pause', () => this.device.pause(), (r) => r && r.paused === true);
+      const ctx = (runId) => this._ctx('peer_readiness', scope, runId);
+      if (scope === 'reset') {
+        // A restarted Device has no Run ID; its callback must be re-verified by A first.
+        await step('device identity check', () => this.device.healthz(ctx()), (h) => h && h.run_id != null);
+      }
+      await step('device pause', () => this.device.pause(ctx()), (r) => r && r.paused === true);
       const runId = this.newId('run');
-      await step('device prepare', () => this.device.prepare(runId), (r) => r && r.run_id === runId && r.prepared === true);
+      await step('device prepare', () => this.device.prepare(runId, ctx(runId)),
+        (r) => r && r.run_id === runId && r.prepared === true);
       this.run = this._newRun(runId);
       this.runId = runId;
-      const rec = await step('initial state check', () => this.cse.getLatest('state'),
-        (x) => x && isState(x.payload) && x.payload.run_id === runId && x.payload.active_path === 'A');
+      const rec = await step('initial state check', () => this.cse.getLatest('state', this._ctx('command_ack_state', scope)),
+        (x) => x && isState(x.payload) && x.payload.run_id === runId && x.payload.active_path === 'A', false);
       this.run.deviceState = rec.payload;
-      await step('device resume', () => this.device.resume(runId), (r) => r && r.run_id === runId && r.ready === true);
-      await step('device health', () => this.device.healthz(), (h) => h && h.run_id === runId && h.run_ready === true);
+      await step('device resume', () => this.device.resume(runId, ctx()), (r) => r && r.run_id === runId && r.ready === true);
+      await step('device health', () => this.device.healthz(ctx()), (h) => h && h.run_id === runId && h.run_ready === true);
       this.ready = true;
       this.startedOk = true;
       this.resetEligible = true;
       this.dependencyFailure = null;
       this._startTimers();
-      this._audit('RUN_STARTED', `run ready (${this.mode})`);
+      // Experiment conditions stay outside CINs (§7), keyed by Run ID.
+      this.journal('run', { run_id: runId, started_at_ms: this.clock.nowMs(), acquisition_mode: this.mode,
+        test_mode: this.testMode });
+      this._audit('RUN_STARTED', 'run ready');
       this.log.info(`run ${runId} ready (${this.mode})`);
       return { run_id: runId, ready: true };
     } catch (e) {
       this._closeGate();
-      this.dependencyFailure = e.message;
-      await this._safePause();
+      this.dependencyFailure = e.code === 'NOT_READY' ? null : e.message;
+      await this._safePause(scope);
       throw e instanceof errors.ApiError ? e : errors.dependencyUnavailable(e.message);
     } finally {
       this.busy = false;
@@ -247,7 +337,7 @@ class ControllerCore {
     if (!this._alive(gen)) return;
     let h;
     try {
-      h = await this.device.healthz();
+      h = await this.device.healthz(this._ctx('peer_readiness'));
     } catch (e) {
       h = null;
     }
@@ -270,13 +360,81 @@ class ControllerCore {
   // ----------------------------------------------------- telemetry (§4, acquisition)
   onTelemetryNotification(ref, receivedAtMs) {
     if (this.mode === 'polling') return Promise.resolve(); // residual callbacks are ignored
+    return this._hint('telemetry', ref, receivedAtMs);
+  }
+
+  onAckNotification(ref) {
+    return this._hint('acknowledgements', ref, null);
+  }
+
+  /** Merge hints (callback trust): repeated references share one query or need none. */
+  _hint(container, ref, receivedAtMs) {
+    if (!this.ready) return Promise.resolve();
+    const run = this.run;
+    const h = run.hints[container];
+    if (ref && this._processed(container).has(ref)) return this.queue.tail;
+    const key = h.refs.size < MAX_HINTS ? ref || null : null; // null: look at the newest CINs
+    if (!h.refs.has(key)) h.refs.set(key, { at: receivedAtMs, tries: 0 });
+    return this._runHints(container);
+  }
+
+  _runHints(container) {
+    const h = this.run.hints[container];
     const gen = this.generation;
-    return this.queue.run(async () => {
+    if (!h.job) {
+      h.job = this.queue.run(() => {
+        h.job = null;
+        return this._drainHints(container, gen);
+      });
+    }
+    return h.job;
+  }
+
+  _processed(container) {
+    return container === 'telemetry' ? this.run.processedTelemetry : this.run.processedAcks;
+  }
+
+  async _drainHints(container, gen) {
+    if (!this._alive(gen)) return;
+    const run = this.run;
+    const h = run.hints[container];
+    const processed = this._processed(container);
+    const wanted = new Map([...h.refs].filter(([ref]) => !ref || !processed.has(ref)));
+    h.refs.clear();
+    if (!wanted.size) return;
+    if (container === 'acknowledgements') {
+      if (!run.reconciler) return;
+      if (run.ackNotifyDropFor === run.reconciler.command.command_id) {
+        this.log.info('ACK_NOTIFY_DROP: ignoring ACK notification (test hook)');
+        return;
+      }
+    }
+    let records;
+    try {
+      records = await this.cse.listCins(container, this.s.mni[container], this._ctx('authoritative_retrieval'));
+    } catch (e) {
+      this.log.warn(`${container} retrieval failed: ${e.message}`);
       if (!this._alive(gen)) return;
-      const records = await this._retrieve('telemetry', ref);
-      if (!records || !this._alive(gen)) return;
-      await this._admitTelemetry(records, receivedAtMs, gen);
-    });
+      for (const [ref, x] of wanted) {
+        if (x.tries + 1 < HINT_ATTEMPTS && !h.refs.has(ref)) h.refs.set(ref, { at: x.at, tries: x.tries + 1 });
+      }
+      if (h.refs.size) this._later(HINT_RETRY_MS, () => this._alive(gen) && this._runHints(container));
+      return;
+    }
+    if (!this._alive(gen)) return;
+    const found = new Set(records.map((r) => r.resource_id));
+    if ([...wanted.keys()].some((ref) => ref && !found.has(ref))) {
+      this.recordRejection('SECURITY_CALLBACK_UNVERIFIED', `${container} notification does not match a readable CIN`);
+    }
+    const newest = wanted.has(null) ? new Set(records.slice(0, HINT_LOOKBACK)) : new Set();
+    const selected = records.filter((r) => wanted.has(r.resource_id) || newest.has(r));
+    if (container === 'telemetry') {
+      await this._admitTelemetry(selected, (rid) => (wanted.get(rid) || wanted.get(null)).at, gen);
+    } else {
+      this._feedAcks(selected);
+      await this._refreshStates(gen, 'command_ack_state');
+      if (this._alive(gen)) this._scheduleStateRecheck(gen);
+    }
   }
 
   pollTelemetry(gen = this.generation) {
@@ -293,7 +451,7 @@ class ControllerCore {
         if (!this._alive(gen)) return;
         let records;
         try {
-          records = await this.cse.listCins('telemetry', this.s.mni.telemetry);
+          records = await this.cse.listCins('telemetry', this.s.mni.telemetry, this._ctx('polling_retrieval'));
         } catch (e) {
           this.log.warn(`poll query failed (incomplete batch): ${e.message}`);
           return;
@@ -306,18 +464,8 @@ class ControllerCore {
     });
   }
 
-  async _retrieve(container, ref) {
-    try {
-      if (ref && this.cse.retrieveCin) return [await this.cse.retrieveCin(container, ref)];
-      const recs = await this.cse.listCins(container, HINT_LOOKBACK);
-      return ref ? recs.filter((r) => r.resource_id === ref) : recs;
-    } catch (e) {
-      this.log.warn(`${container} retrieval failed: ${e.message}`);
-      return null;
-    }
-  }
-
-  async _admitTelemetry(records, receivedAtMs, gen) {
+  /** receivedAt(resourceId) gives t1 in Notification mode; null in Polling mode. */
+  async _admitTelemetry(records, receivedAt, gen) {
     const run = this.run;
     const seqOf = (r) => (r.payload && Number.isInteger(r.payload.sequence) ? r.payload.sequence : Infinity);
     const fresh = records
@@ -338,7 +486,7 @@ class ControllerCore {
         continue;
       }
       if (obs.kind !== 'observed') continue;
-      this._recordObservation(obs, now, receivedAtMs);
+      this._recordObservation(obs, now, receivedAt && receivedAt(rec.resource_id));
       await this._decide(obs, gen);
     }
   }
@@ -353,8 +501,7 @@ class ControllerCore {
       this._touch();
     }
     const base = { run_id: run.runId, event_id: p.event_id };
-    if (receivedAtMs != null && !run.received.has(p.event_id)) {
-      run.received.add(p.event_id);
+    if (receivedAtMs != null) {
       this.measure({ ...base, stage: 'TELEMETRY_RECEIVED', timestamp_ms: receivedAtMs });
     }
     if (obs.aValid) this.measure({ ...base, stage: 'TELEMETRY_ACQUIRED', timestamp_ms: now });
@@ -372,6 +519,11 @@ class ControllerCore {
 
   async _decide(obs, gen) {
     const run = this.run;
+    if (this._contradictsState(obs)) {
+      // §9 / F15: State has no subscription, so read it again when telemetry disagrees.
+      await this._refreshStates(gen, 'reconciliation');
+      if (!this._alive(gen)) return;
+    }
     const control = this._control();
     if (control === 'SUCCESS' && run.deviceState && run.deviceState.active_path === 'B') {
       const bad = !obs.bHealthy;          // §4.5: alarm only, never fail back
@@ -396,54 +548,51 @@ class ControllerCore {
   }
 
   // ------------------------------------------------------- command + §9
+  /** Newer telemetry reports another path than the latest State, with no command in progress. */
+  _contradictsState(obs) {
+    const { reconciler: rc, deviceState: ds } = this.run;
+    if (!ds || (rc && !rc.resolved)) return false;
+    const ts = parseIso(obs.sample.timestamp);
+    return obs.sample.active_path !== ds.active_path && ts > parseIso(ds.timestamp) && ts <= this.clock.nowMs();
+  }
+
   async _issueCommand(sample, gen) {
     const run = this.run;
-    run.commandIssued = true; // at most one command ID per run, even if the peer check fails
+    await this.creates.commands; // an earlier run's CREATE must not delay this one after t2
+    if (!this._alive(gen)) return;
     let h = null;
     try {
-      h = await this.device.healthz();
+      h = await this.device.healthz(this._ctx('peer_readiness'));
     } catch (e) {
       h = null;
     }
+    if (!this._alive(gen)) return;
     if (!h || h.run_id !== run.runId || h.run_ready !== true) {
       await this._peerFailure('device not ready before command');
       return;
     }
-    if (!this._alive(gen)) return;
     const now = this.clock.nowMs();
+    const ts = parseIso(sample.timestamp);
+    if (!['A', 'B'].every((k) => pathUsable(sample.paths[k], ts, now, this.s.freshness_ms))) {
+      this.log.warn('command not sent: the triggering sample expired during the peer check');
+      return; // a later sample may still qualify
+    }
+    run.commandIssued = true; // at most one command ID per run
     const cmd = { run_id: run.runId, command_id: this.newId('cmd'), action: 'SWITCH_PATH', from_path: 'A',
       target_path: 'B', trigger_event_id: sample.event_id, issued_at: isoMs(now) };
     const t2Mono = this.clock.monoMs();
     run.reconciler = new CommandReconciler(cmd, { t2Mono, timeoutMs: this.s.ack_timeout_ms });
     if (run.dropAckNotify) run.ackNotifyDropFor = cmd.command_id;
     this._touch();
-    this._later(this.s.ack_timeout_ms + 1, () => this._onDeadline(gen));
+    this._armDeadline(gen);
     this.measure({ run_id: run.runId, event_id: sample.event_id, command_id: cmd.command_id,
       stage: 'COMMAND_SENT', timestamp_ms: now });
     this._audit('COMMAND_SENT', `SWITCH_PATH A->B (trigger ${sample.event_id})`, cmd.command_id);
     // Not awaited: an ACK may be reconciled before the CREATE response arrives (F18).
-    this.cse.createCin('commands', cmd).then(
+    this._create('commands', cmd, 'command_ack_state').then(
       () => this.log.info(`command ${cmd.command_id} created`),
       (e) => this.log.warn(`command ${cmd.command_id} CREATE outcome unknown/failed: ${e.message}`),
     );
-  }
-
-  onAckNotification(ref) {
-    const gen = this.generation;
-    return this.queue.run(async () => {
-      if (!this._alive(gen)) return;
-      const run = this.run;
-      if (!run.reconciler) return;
-      if (run.ackNotifyDropFor === run.reconciler.command.command_id) {
-        this.log.info('ACK_NOTIFY_DROP: ignoring ACK notification (test hook)');
-        return;
-      }
-      const records = await this._retrieve('acknowledgements', ref);
-      if (!records || !this._alive(gen)) return;
-      this._feedAcks(records);
-      await this._refreshStates(gen);
-      this._scheduleStateRecheck(gen);
-    });
   }
 
   _feedAcks(records) {
@@ -459,10 +608,10 @@ class ControllerCore {
     }
   }
 
-  async _refreshStates(gen, limit = this.s.mni.state) {
+  async _refreshStates(gen, cls) {
     let records;
     try {
-      records = await this.cse.listCins('state', limit);
+      records = await this.cse.listCins('state', this.s.mni.state, this._ctx(cls));
     } catch (e) {
       this.log.warn(`state query failed: ${e.message}`);
       return;
@@ -487,9 +636,15 @@ class ControllerCore {
     if (this.clock.monoMs() - rc.t2Mono > rc.timeoutMs) return;
     this._later(STATE_RECHECK_MS, () => this.queue.run(async () => {
       if (!this._alive(gen)) return;
-      await this._refreshStates(gen);
-      this._scheduleStateRecheck(gen);
+      await this._refreshStates(gen, 'command_ack_state');
+      if (this._alive(gen)) this._scheduleStateRecheck(gen);
     }));
+  }
+
+  _armDeadline(gen) {
+    const rc = this.run.reconciler;
+    const left = rc.t2Mono + rc.timeoutMs - this.clock.monoMs();
+    this._later(Math.max(1, left + 1), () => this._onDeadline(gen));
   }
 
   _onDeadline(gen) {
@@ -497,6 +652,7 @@ class ControllerCore {
       if (!this._alive(gen)) return;
       const events = this.run.reconciler.tick(this.clock.monoMs());
       this._handleControlEvents(events);
+      if (this.run.reconciler.status === 'PENDING') this._armDeadline(gen); // fired at or before 5 s
       if (events.some((e) => e.type === 'TIMEOUT')) await this._reconcileRound(gen, 1);
     });
   }
@@ -506,12 +662,13 @@ class ControllerCore {
     const run = this.run;
     const rc = run.reconciler;
     try {
-      const acks = await this.cse.listCins('acknowledgements', this.s.mni.acknowledgements);
+      const acks = await this.cse.listCins('acknowledgements', this.s.mni.acknowledgements,
+        this._ctx('reconciliation'));
       if (this._alive(gen)) this._feedAcks(acks);
     } catch (e) {
       this.log.warn(`reconciliation round ${round}: ACK query failed: ${e.message}`);
     }
-    if (this._alive(gen)) await this._refreshStates(gen);
+    if (this._alive(gen)) await this._refreshStates(gen, 'reconciliation');
     if (!this._alive(gen) || rc.resolved || rc.conflicted || round >= RECONCILE_ROUNDS) return;
     this._later(RECONCILE_GAP_MS, () => this.queue.run(() => this._reconcileRound(gen, round + 1)));
   }
@@ -550,7 +707,7 @@ class ControllerCore {
     try {
       let resp;
       try {
-        resp = await this.device.scenario(body);
+        resp = await this.device.scenario(body, this._ctx('fault_injection'));
       } catch (e) {
         if (e.status === 409) throw errors.conflict(`device rejected scenario: ${e.message}`);
         throw errors.dependencyUnavailable(`device scenario failed: ${e.message}`);
@@ -558,7 +715,7 @@ class ControllerCore {
       if (!isScenarioResponse(resp) || resp.run_id !== this.runId || resp.scenario !== body.scenario) {
         throw errors.dependencyUnavailable('device returned an unexpected scenario response');
       }
-      if (body.scenario === 'ACK_NOTIFY_DROP') this.run.dropAckNotify = true;
+      this.run.dropAckNotify = body.scenario === 'ACK_NOTIFY_DROP';
       this._audit('SCENARIO_APPLIED', `${body.scenario} applied at ${resp.applied_at}`);
       return resp;
     } finally {

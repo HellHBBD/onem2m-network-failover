@@ -15,6 +15,7 @@ import uuid
 from typing import Callable, Dict, Optional
 
 from . import errors
+from .attempts import AttemptLog
 from .clock import SystemClock, iso_ms, parse_iso_ms
 from .measurements import MeasurementLog
 from .payloads import canonical, command_errors, path_healthy, scenario_request_errors
@@ -25,6 +26,8 @@ log = logging.getLogger("device_agent")
 HANDOVER_MS = 5000          # §8: wait up to 5 s after resume for Controller ready on the same run
 PUBLISH_ATTEMPTS = 3        # §3: bounded retry of the same result, no re-execution
 PUBLISH_BUDGET_MS = 5000
+READ_ATTEMPTS = 3           # bounded re-reads of the command container per hint
+READ_RETRY_S = 0.3
 
 
 def _new_id(prefix: str) -> str:
@@ -33,12 +36,15 @@ def _new_id(prefix: str) -> str:
 
 class DeviceAgent:
     def __init__(self, settings, cse, peer, *, clock=None, measurements: Optional[MeasurementLog] = None,
+                 attempts: Optional[AttemptLog] = None,
                  seed: Optional[int] = None, id_factory: Callable[[str], str] = _new_id):
         self.settings = settings
         self.cse = cse
         self.peer = peer
         self.clock = clock or SystemClock()
         self.measurements = measurements or MeasurementLog()
+        self.attempts = attempts or AttemptLog(path=None)
+        self._prepared_once = False              # first prepare of this process is the startup
         self._new_id = id_factory
         self._sim = PathSimulator(seed=seed, freshness_ms=settings.freshness_ms)
 
@@ -77,8 +83,12 @@ class DeviceAgent:
         with self._state_lock:
             self._busy = False
 
-    def _publish(self, container: str, payload: dict) -> bool:
+    def _publish(self, container: str, payload: dict, scope: str = "trial") -> bool:
         """Create a CIN, retrying the same payload a bounded number of times."""
+        with self.attempts.context("command_ack_state", payload["run_id"], scope):
+            return self._publish_labelled(container, payload)
+
+    def _publish_labelled(self, container: str, payload: dict) -> bool:
         start = self.clock.mono_ms()
         for attempt in range(1, PUBLISH_ATTEMPTS + 1):
             try:
@@ -96,12 +106,22 @@ class DeviceAgent:
         return {"latency_ms": s.latency_threshold_ms, "loss_pct": s.packet_loss_threshold_pct,
                 "freshness_ms": s.freshness_ms}
 
-    def _controller_ready_on(self, run_id: str) -> bool:
+    def _probe_controller(self, run_id: str):
+        """Return (answered on this run, ready on this run)."""
         try:
-            h = self.peer.healthz()
+            with self.attempts.context("peer_readiness", run_id):
+                h = self.peer.healthz()
         except Exception:
-            return False
-        return isinstance(h, dict) and h.get("run_id") == run_id and h.get("run_ready") is True
+            return False, False
+        same_run = isinstance(h, dict) and h.get("run_id") == run_id
+        return same_run, same_run and h.get("run_ready") is True
+
+    def _pause_if_current(self, gen: int, reason: str) -> None:
+        with self._state_lock:
+            if self._generation != gen:
+                return
+            log.warning("pausing: %s", reason)
+            self.pause()
 
     # ---------------------------------------------------------------- lifecycle
     def healthz(self) -> dict:
@@ -130,6 +150,9 @@ class DeviceAgent:
             with self._command_lock:
                 with self._state_lock:
                     self._generation += 1
+                    gen = self._generation
+                    scope = "reset" if self._prepared_once else "startup"
+                    self._prepared_once = True
                     self._run_id = run_id
                     self._prepared = False
                     self._resumed = False
@@ -137,11 +160,11 @@ class DeviceAgent:
                     self._reset_run_fields()
                     state = {"run_id": run_id, "active_path": "A", "last_command_id": None,
                              "timestamp": iso_ms(self.clock.now_ms())}
-                if not self._publish("state", state):
+                if not self._publish("state", state, scope):
                     raise errors.dependency_unavailable("initial state could not be published")
                 with self._state_lock:
-                    if self._run_id != run_id:
-                        raise errors.conflict("run changed during prepare")
+                    if self._generation != gen:
+                        raise errors.conflict("paused during prepare")
                     self._prepared = True
             log.info("prepared run %s", run_id)
             return {"run_id": run_id, "prepared": True}
@@ -170,12 +193,7 @@ class DeviceAgent:
                 return
             run_id, gen, seen, deadline = (self._run_id, self._generation,
                                            self._controller_ready_seen, self._handover_deadline)
-        try:
-            h = self.peer.healthz()
-            ok_run = isinstance(h, dict) and h.get("run_id") == run_id
-            ready = ok_run and h.get("run_ready") is True
-        except Exception:
-            ok_run = ready = False
+        ok_run, ready = self._probe_controller(run_id)
         reason = None
         if not seen:
             if ready:
@@ -190,11 +208,7 @@ class DeviceAgent:
         elif not ready:
             reason = "controller not ready on this run"
         if reason:
-            with self._state_lock:
-                if self._generation != gen:
-                    return
-            log.warning("pausing: %s", reason)
-            self.pause()
+            self._pause_if_current(gen, reason)
 
     # ---------------------------------------------------------------- scenarios
     def apply_scenario(self, body) -> dict:
@@ -247,7 +261,8 @@ class DeviceAgent:
         self.measurements.record(run_id=run_id, stage="TELEMETRY_SENT", timestamp_ms=t0,
                                  event_id=payload["event_id"])
         try:
-            self.cse.create_cin("telemetry", payload)
+            with self.attempts.context("telemetry_publication", run_id):
+                self.cse.create_cin("telemetry", payload)
         except Exception as exc:
             log.warning("telemetry %s not published: %s", payload["sequence"],
                         getattr(exc, "kind", type(exc).__name__))
@@ -264,11 +279,9 @@ class DeviceAgent:
             with self._state_lock:
                 if not self._prepared or self._run_id is None:
                     return 0
-                run_id = self._run_id
-            try:
-                records = self.cse.list_cins("commands", self.settings.mni["commands"])
-            except Exception as exc:
-                log.warning("command retrieval failed: %s", getattr(exc, "kind", type(exc).__name__))
+                run_id, gen = self._run_id, self._generation
+            records = self._read_commands(run_id, gen)
+            if records is None:
                 return 0
             handled = 0
             for rec in sorted(records, key=lambda r: (parse_iso_ms(r["created_at"]), r["resource_id"])):
@@ -289,6 +302,25 @@ class DeviceAgent:
                     handled += 1
             return handled
 
+    def _read_commands(self, run_id: str, gen: int):
+        """Read the container with bounded retries: one failed read must not lose a command.
+
+        Only the read is retried. Run, generation and path B are checked again before execution.
+        """
+        for attempt in range(1, READ_ATTEMPTS + 1):
+            try:
+                with self.attempts.context("authoritative_retrieval", run_id):
+                    return self.cse.list_cins("commands", self.settings.mni["commands"])
+            except Exception as exc:
+                log.warning("command retrieval failed (attempt %d): %s", attempt,
+                            getattr(exc, "kind", type(exc).__name__))
+            if attempt < READ_ATTEMPTS:
+                self.clock.sleep(READ_RETRY_S)
+            with self._state_lock:
+                if self._generation != gen:
+                    return None
+        return None
+
     def _handle_command(self, cmd: dict) -> bool:
         """Return True when the command reached a final outcome (executed, resent or rejected)."""
         cid = cmd["command_id"]
@@ -305,13 +337,19 @@ class DeviceAgent:
 
         with self._state_lock:
             gen, run_id = self._generation, self._run_id
+            if cmd["run_id"] != run_id or self._paused:
+                log.warning("dropped command %s: not on the current running run", cid)
+                return False
             if self.active_path != "A":
                 log.warning("rejected command %s: device is not on path A", cid)
                 return True
 
         # §8: obtain a same-run, ready Controller health response before modifying state.
-        if not self._controller_ready_on(run_id):
-            log.warning("deferred command %s: controller not ready on run %s", cid, run_id)
+        same_run, ready = self._probe_controller(run_id)
+        if not ready:
+            log.warning("command %s not executed: controller not ready on run %s", cid, run_id)
+            if self._controller_ready_seen or not same_run:
+                self._pause_if_current(gen, "controller probe failed before execution")
             return False
 
         with self._state_lock:

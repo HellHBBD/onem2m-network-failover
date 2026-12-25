@@ -48,7 +48,6 @@ class Settings:
     mni: Dict[str, int]
     test_mode: bool = False
     internal_token: str = field(default="", repr=False)
-    test_token: Optional[str] = field(default=None, repr=False)
     originator: Optional[str] = None
     auth_headers: Optional[Dict[str, str]] = field(default=None, repr=False)
 
@@ -125,9 +124,6 @@ def load_settings(env: Mapping[str, str] = os.environ, role: str = "DEVICE",
     internal_token = env.get("INTERNAL_TOKEN", "")
     if not internal_token:
         raise ConfigError("INTERNAL_TOKEN must be set and non-empty")
-    test_token = env.get("TEST_TOKEN") or None
-    if test_mode and (not test_token or test_token == internal_token):
-        raise ConfigError("TEST_TOKEN must be set and differ from INTERNAL_TOKEN when TEST_MODE=true")
 
     return Settings(
         **{k: data[k] for k in ("cse_base_url", "bind_host", "controller_url", "device_url",
@@ -135,7 +131,6 @@ def load_settings(env: Mapping[str, str] = os.environ, role: str = "DEVICE",
         mni=dict(mni),
         test_mode=test_mode,
         internal_token=internal_token,
-        test_token=test_token,
         originator=env.get(f"OM2M_{role}_ORIGINATOR") or None,
         auth_headers=_parse_auth(f"OM2M_{role}_AUTH_HEADERS", env.get(f"OM2M_{role}_AUTH_HEADERS")),
     )

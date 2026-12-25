@@ -1,6 +1,7 @@
 """Settings loading, notification classification and the Device HTTP routes."""
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -12,6 +13,7 @@ from device_agent.agent import DeviceAgent
 from device_agent.clock import iso_ms, parse_iso_ms
 from device_agent.config import ConfigError, load_settings
 from device_agent.measurements import MeasurementLog
+from device_agent.peer import ControllerPeer
 from device_agent.server import DeviceRuntime, serve
 from tests.unit.device.fakes import FakeCSE, FakeClock, FakePeer, settings
 
@@ -38,8 +40,8 @@ class ConfigTests(unittest.TestCase):
     def test_missing_token_and_test_token_rules(self):
         with self.assertRaises(ConfigError):
             load_settings({})
-        with self.assertRaises(ConfigError):
-            load_settings({"INTERNAL_TOKEN": "x", "TEST_MODE": "true", "TEST_TOKEN": "x"})
+        # TEST_TOKEN belongs to Node-RED and the CLI only; the Device starts without it (B-14).
+        self.assertTrue(load_settings({"INTERNAL_TOKEN": "x", "TEST_MODE": "true"}).test_mode)
         with self.assertRaises(ConfigError):
             load_settings({"INTERNAL_TOKEN": "x", "TEST_MODE": "yes"})
 
@@ -75,6 +77,18 @@ class NotificationTests(unittest.TestCase):
                 notifications.classify(bad)
 
 
+class PeerTests(unittest.TestCase):
+    def test_only_requests_actually_sent_are_reported(self):  # B-02
+        sent = []
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        closed = probe.getsockname()[1]
+        probe.close()
+        with self.assertRaises(OSError):
+            ControllerPeer(f"http://127.0.0.1:{closed}", on_request=sent.append).healthz()
+        self.assertEqual(sent, [])
+
+
 class HttpTests(unittest.TestCase):
     def setUp(self):
         clock = FakeClock()
@@ -108,6 +122,12 @@ class HttpTests(unittest.TestCase):
     def test_healthz(self):
         self.assertEqual(self.call("GET", "/healthz"),
                          (200, {"callback_ready": True, "run_ready": False, "run_id": None}))
+
+    def test_peer_client_reads_healthz_and_reports_the_request(self):
+        sent = []
+        body = ControllerPeer(self.base, on_request=sent.append).healthz()
+        self.assertEqual(body, {"callback_ready": True, "run_ready": False, "run_id": None})
+        self.assertEqual([(a["method"], a["target"]) for a in sent], [("GET", "/healthz")])
 
     def test_internal_requires_token(self):
         status, body = self.call("POST", "/internal/run/pause", {})

@@ -10,15 +10,15 @@ telemetry, state and ACK through the CSE. Contract references: [CONTRACT §3, §
 | `server.py` | `/healthz`, `/notify/commands`, `/internal/run/{prepare,resume,pause}`, `/internal/test/scenario`, plus background loops. |
 | `notifications.py` | Tells a verification request apart from an event. The body is never used as control data. |
 | `measurements.py` | `runtime/measurements/device.jsonl` (append, flush per line). |
+| `attempts.py` | `runtime/measurements/attempts-device.jsonl`: one row per HTTP request actually sent, including probes and retries. |
 | `config.py` | Settings and environment rules from [security-config.md](../docs/development/security-config.md). |
 
 ## Status
 
-- Runs against the in-memory fake CSE in `tests/unit/device/fakes.py`. Not yet integrated with a real CSE.
-- `python -m device_agent` needs A's `om2m.client` ([python-api.md](../docs/development/contracts/python-api.md)) and a verified `cse_base_url`. Until both exist it exits with a clear error.
-- **Pending platform verification (A + B):**
-  - the `m2m:sgn` shape (`vrq` / `m2m:vrq`, how `nev` / `rep` reference the CIN);
-  - `list_cins` ordering and paging on the selected OM2M build.
+- Unit-tested against the in-memory fake CSE in `tests/unit/device/fakes.py`, and run end to end with A's client and `fake_cse.py`. Not yet run against a live OM2M.
+- `python -m device_agent` needs A's `om2m.client` (PR #3), `OM2M_DEVICE_ORIGINATOR`, `INTERNAL_TOKEN` and a verified `cse_base_url`. It exits with a clear error if one is missing. It does not need `TEST_TOKEN`, which only the Controller checks.
+- A failed Controller probe before execution pauses the Device (§8). A new operator start is then required.
+- The first `prepare` of a process is recorded with scope `startup`, later ones with scope `reset`.
 
 ## Tests
 
