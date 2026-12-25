@@ -5,13 +5,20 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import secrets
+import shlex
+import signal
 import socket
+import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 import time
 from uuid import uuid4
 
 from analysis_evidence import EVENTS_CAP
 from api_client import APIError, add_target, api_diagnostic, client_from, normal, target_lock, wait_status
+import deployment
+from deployment import DeploymentError
 
 
 WINDOW_MS = 60_000
@@ -19,13 +26,17 @@ SCRIPT = 'PERSISTENT'
 ATTESTATIONS = ('platform_validation', 'mode_and_subscriptions', 'software_revision',
                 'config_revision', 'environment', 'clock_quality', 'measurement_sources')
 FIXED_FACTORS = ('software_revision', 'config_revision', 'environment')
+FIXED_DEPLOYMENT = ('revision', 'om2m', 'settings_sha256')
+SETTLE_S = 2  # lets records of requests sent just before the window ended reach the logs
+START_TIMEOUT_S = 240
+STOP_TIMEOUT_S = 90
 
 
 def now_ms():
     return time.time_ns() // 1_000_000
 
 
-def plan(experiment_id, kind):
+def plan(experiment_id, kind, *, rehearsal=False):
     slots = []
     for pair in range(1, 21):
         conditions = ('polling', 'notification') if pair % 2 else ('notification', 'polling')
@@ -34,6 +45,7 @@ def plan(experiment_id, kind):
                           'order': len(slots) + 1, 'condition': condition,
                           'scenario': SCRIPT, 'seed': None})
     return {'experiment_id': experiment_id, 'evidence_kind': 'synthetic' if kind == 'mock' else 'live',
+            'purpose': 'rehearsal' if rehearsal else 'formal',
             'protocol': {'window_ms': WINDOW_MS, 'warmup_ms': 3000, 'script': SCRIPT},
             'schedule': slots, 'trials': [], 'setup_failures': []}
 
@@ -73,6 +85,47 @@ def dataset_lock(path):
         yield
 
 
+def records_folder(path):
+    return path.with_name(path.stem + '.records')
+
+
+class Recorder:
+    """Machine-recorded facts for one live trial, beside the operator's attestation."""
+
+    def __init__(self, dataset, path):
+        self.dataset, self.path = dataset, path
+        self.facts, home = deployment.inspect()
+        if dataset['purpose'] == 'formal' and self.facts['revision']['modified']:
+            raise DeploymentError('the checkout has uncommitted changes; a formal trial needs a committed revision')
+        if dataset['trials']:
+            reference = dataset['trials'][0]['deployment']
+            changed = [key for key in FIXED_DEPLOYMENT if self.facts[key] != reference[key]]
+            if changed:
+                raise DeploymentError('the deployment differs from the first admitted trial: ' + ', '.join(changed))
+        self.paths = deployment.raw_paths(home)
+        self.start = deployment.mark(self.paths)
+        self.clock = deployment.ClockWatch()
+
+    def check_run(self, run_id, condition):
+        mode = deployment.run_mode(self.paths['runs'], run_id)
+        if mode != condition:
+            raise DeploymentError(f'the Controller runs in {mode} mode, but this slot needs {condition}')
+
+
+def collect(dataset, path, trial, paths):
+    """After the window: is it still the same deployment, and which records did it leave?"""
+    try:
+        facts, _ = deployment.inspect()
+        trial['deployment_after'] = {key: facts[key] for key in (*FIXED_DEPLOYMENT, 'processes')}
+    except DeploymentError as exc:
+        trial['deployment_after'] = {'error': str(exc)}
+    captured = now_ms()
+    records, ends = deployment.capture(paths, [dataset['raw_log_mark'], trial['raw_log_start']],
+                                       records_folder(path) / trial['trial_id'])
+    dataset['raw_log_mark'] = ends
+    trial['raw_records'] = {'captured_at_ms': captured, 'logs': records}
+
+
 def readiness_metadata(kind, condition, path):
     if kind == 'mock':
         return {'condition': condition, 'environment': 'synthetic mock; not a real acquisition adapter'}
@@ -84,10 +137,36 @@ def readiness_metadata(kind, condition, path):
             or data.get('dashboard_refresh_off') is not True
             or any(not isinstance(data.get(key), str) or not data[key].strip() for key in ATTESTATIONS)):
         raise APIError('Deployment attestation is incomplete or the mode does not match the selected slot')
-    return {key: data[key] for key in ('condition', 'dashboard_refresh_off', *ATTESTATIONS)}
+    data = {key: data[key] for key in ('condition', 'dashboard_refresh_off', *ATTESTATIONS)}
+    deployment.check_public(json.dumps(data))
+    return data
 
 
-def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, window_ms=WINDOW_MS):
+def read_outcome(client, trial):
+    """Post-window reads, kept apart from the measured window."""
+    run_id = trial['run_id']
+    # Diagnostic only; acceptance is determined by measurement and correlated Controller evidence.
+    try:
+        status = client.status()
+        if status['run_id'] != run_id:
+            raise APIError('Run changed before diagnostic read')
+        trial['post_window_diagnostic'] = {key: status[key] for key in
+            ('active_path', 'control_status', 'pending_command_id', 'last_command_id')}
+        trial['command_id'] = status['pending_command_id'] or status['last_command_id']
+    except APIError as exc:
+        trial['diagnostic_error'] = str(exc)
+    # §5 projects §9 transitions as ACK events; the analysis derives revocations from them.
+    requested = now_ms()
+    try:
+        events = client.call('/api/events', query=f'?limit={EVENTS_CAP}')
+        if events['run_id'] != run_id:
+            raise APIError('Run changed before the event history was read')
+        trial['controller_events'] = {'requested_at_ms': requested, **events}
+    except APIError as exc:
+        trial['controller_events_error'] = str(exc)
+
+
+def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, window_ms=WINDOW_MS, recorder=None):
     checkpoint = lambda: write_json(path, dataset)
     setup_attempts = []
 
@@ -113,6 +192,12 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
         initial = client.status()
         if initial['run_id'] != run_id or not normal(initial):
             raise APIError('Initial A / IDLE and healthy paths not sustained after warm-up')
+        if recorder:
+            operation = 'deployment'
+            try:
+                recorder.check_run(run_id, slot['condition'])
+            except DeploymentError as exc:
+                raise APIError(str(exc)) from None
     except APIError as exc:
         dataset['setup_failures'].append({**slot, 'at_ms': now_ms(), 'reason': str(exc), 'setup': setup,
                                           'operation': operation, 'uncertain': exc.uncertain,
@@ -127,6 +212,8 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
     trial = {**slot, 'run_id': run_id, 'admitted_at_ms': admitted, 'window_end_ms': admitted + window_ms,
              'setup': setup, 'runner_state': 'INTERRUPTED_OR_IN_PROGRESS', 'command_id': None,
              'injection': None, 'injection_dispatch': 'INTENT', 'runner_http_attempts': setup_attempts}
+    if recorder:
+        trial.update(deployment=recorder.facts, raw_log_start=recorder.start)
     dataset['trials'].append(trial)
     checkpoint()  # Before attempting injection, including connection establishment.
 
@@ -158,33 +245,176 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
             trial['injection_dispatch'] = 'UNCERTAIN' if exc.uncertain else 'NOT_SENT'
         checkpoint()
         sleep(max(0, deadline - time.monotonic()))
-        # Silence during the measured window. This post-window status read is diagnostic only;
-        # acceptance is determined by measurement and correlated Controller evidence.
-        try:
-            status = client.status()
-            if status['run_id'] != run_id:
-                raise APIError('Run changed before diagnostic read')
-            trial['post_window_diagnostic'] = {key: status[key] for key in
-                ('active_path', 'control_status', 'pending_command_id', 'last_command_id')}
-            trial['command_id'] = status['pending_command_id'] or status['last_command_id']
-        except APIError as exc:
-            trial['diagnostic_error'] = str(exc)
-        # §5 projects §9 transitions as ACK events; the analysis derives revocations from them.
-        requested = now_ms()
-        try:
-            events = client.call('/api/events', query=f'?limit={EVENTS_CAP}')
-            if events['run_id'] != run_id:
-                raise APIError('Run changed before the event history was read')
-            trial['controller_events'] = {'requested_at_ms': requested, **events}
-        except APIError as exc:
-            trial['controller_events_error'] = str(exc)
+        # Silence during the measured window.
+        read_outcome(client, trial)
+        if recorder:
+            sleep(SETTLE_S)
+            collect(dataset, path, trial, recorder.paths)
         trial['runner_state'] = 'OBSERVATION_WINDOW_ENDED'
     finally:
         client.on_send = None
         client.on_sent = None
+        if recorder:
+            trial['clock_samples'] = [[row[key] for key in ('at_ms', 'offset_us', 'error_us')]
+                                      for row in recorder.clock.samples]
         trial['recorded_at_ms'] = now_ms()
         checkpoint()
     return trial
+
+
+def load_dataset(args):
+    dataset = json.loads(args.dataset.read_text(encoding='utf-8'))
+    declared = plan(dataset['experiment_id'], args.kind)
+    if any(dataset[key] != declared[key] for key in ('evidence_kind', 'schedule', 'protocol')):
+        raise APIError('Dataset does not match this target kind or paired protocol')
+    if args.kind == 'live' and (dataset.get('purpose') not in ('formal', 'rehearsal') or 'raw_log_mark' not in dataset):
+        raise APIError('Live dataset has no purpose or raw log mark; declare it with this version of plan')
+    return dataset
+
+
+def select(dataset, number):
+    if number != len(dataset['trials']) + 1:
+        raise APIError('Select the next unadmitted slot explicitly; admitted slots cannot be rerun')
+    if dataset['trials'] and now_ms() < dataset['trials'][-1]['window_end_ms']:
+        raise APIError('The previous admitted window has not ended; do not reset or change modes yet')
+    if dataset['evidence_kind'] == 'live' and dataset['trials'] and 'raw_records' not in dataset['trials'][-1]:
+        raise APIError('The previous admitted trial has no captured records; run the finish command first')
+    return dataset['schedule'][number - 1]
+
+
+def one_slot(args, client, dataset, setup_path):
+    """Preflight or trial for the selected slot on the running deployment."""
+    slot = select(dataset, args.slot)
+    recorder = None
+    try:
+        setup = readiness_metadata(args.kind, slot['condition'], setup_path)
+        if args.kind == 'live':
+            if dataset['trials']:
+                reference = dataset['trials'][0]['setup']
+                changed = [name for name in FIXED_FACTORS if setup[name] != reference[name]]
+                if changed:
+                    raise APIError('Fixed experimental factors changed: ' + ', '.join(changed))
+            recorder = Recorder(dataset, args.dataset)
+            if client.port != deployment.ports(recorder.facts['settings'])['controller']:
+                raise APIError('--url is not the Controller of this checkout')
+    except (APIError, DeploymentError, ValueError) as exc:
+        if args.action != 'preflight':
+            dataset['setup_failures'].append({**slot, 'at_ms': now_ms(), 'reason': str(exc)})
+            write_json(args.dataset, dataset)
+        raise
+    if args.action == 'preflight':
+        status = client.status()
+        if recorder:
+            recorder.check_run(status['run_id'], slot['condition'])
+        print(json.dumps({'target_kind': args.kind, 'slot': slot, 'ready_run_id': status['run_id'],
+                          'currently_normal': normal(status), 'mode_setup': setup,
+                          'deployment': recorder and recorder.facts}, indent=2))
+        return None
+    if not client.authorized or os.getenv('TEST_MODE') != 'true' or not os.getenv('TEST_TOKEN'):
+        raise APIError('Trial requires --confirm-target, TEST_MODE=true and TEST_TOKEN')
+    if recorder is None:
+        return execute(client, dataset, args.dataset, slot, setup, args.observe)
+    with recorder.clock:
+        return execute(client, dataset, args.dataset, slot, setup, args.observe, recorder=recorder)
+
+
+def problems(trial):
+    found = [f'{key}: {trial[key]}' for key in ('injection_error', 'diagnostic_error', 'controller_events_error')
+             if trial.get(key)]
+    if 'error' in trial.get('deployment_after', {}):
+        found.append('deployment after the window: ' + trial['deployment_after']['error'])
+    found += [f"raw log {name}: {row['error']}" for name, row in trial.get('raw_records', {}).get('logs', {}).items()
+              if 'error' in row]
+    return found
+
+
+def slot_setup(args, condition, facts):
+    """Complete the operator's shared attestation with what this command checked itself."""
+    data = json.loads(args.setup.read_text(encoding='utf-8'))
+    data.update(condition=condition, software_revision=facts['revision']['commit'],
+                config_revision=deployment.digest(json.dumps(deployment.settings_in_use(), sort_keys=True).encode()),
+                mode_and_subscriptions=f'nf.py start verified the subscriptions of {condition} mode')
+    target = records_folder(args.dataset) / f'setup-{args.slot:02}-{now_ms()}.json'
+    write_json(target, data, create=True)
+    return target
+
+
+def run_slot(args, client):
+    """Start a fresh deployment in the slot's mode, run its trial, and stop the deployment."""
+    begun = now_ms()
+    dataset = load_dataset(args)
+    slot = select(dataset, args.slot)
+    facts = deployment.check_stopped(args.cse_home)
+    folder = records_folder(args.dataset)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(TEST_MODE='true', TELEMETRY_ACQUISITION_MODE=slot['condition'])
+    setup = slot_setup(args, slot['condition'], facts)
+    log = folder / f'start-{args.slot:02}-{begun}.log'
+    python = shlex.quote(sys.executable)
+    keep = False
+    trial = ready = None
+    with open(log, 'xb') as output:
+        # Its own session: Ctrl+C here must not stop the services inside an admitted window.
+        process = subprocess.Popen(
+            [sys.executable, '-u', 'scripts/nf.py', 'start', '--cse-home', str(args.cse_home.resolve()),
+             '--device-cmd', f'{python} -m device_agent', '--controller-cmd', args.controller_cmd],
+            cwd=deployment.ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            start_new_session=True)
+    try:
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while b'\nready: run_id=' not in log.read_bytes():
+            if process.poll() is not None or time.monotonic() > deadline:
+                lines = log.read_text(encoding='utf-8', errors='replace').strip().splitlines()
+                reason = 'nf.py start failed: ' + next((x for x in reversed(lines) if x.startswith('error:')), 'timeout')
+                dataset['setup_failures'].append({**slot, 'at_ms': now_ms(), 'reason': reason, 'operation': 'start'})
+                write_json(args.dataset, dataset)
+                raise DeploymentError(reason)
+            time.sleep(0.2)
+        ready = now_ms()
+        trial = one_slot(args, client, dataset, setup)
+    except KeyboardInterrupt:
+        keep = bool(dataset['trials']) and now_ms() < dataset['trials'][-1]['window_end_ms']
+        if keep:
+            print('The services keep running because an admitted window is open. After it ends, run '
+                  'finish and then nf.py stop.', file=sys.stderr)
+        raise
+    finally:
+        if not keep:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            try:
+                process.wait(STOP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise DeploymentError('nf.py start did not stop; run nf.py stop') from None
+    dataset.setdefault('sessions', []).append({'trial_id': slot['trial_id'], 'begun_at_ms': begun,
+        'ready_at_ms': ready, 'admitted_at_ms': trial['admitted_at_ms'], 'recorded_at_ms': trial['recorded_at_ms'],
+        'stopped_at_ms': now_ms()})
+    write_json(args.dataset, dataset)
+    deployment.check_stopped(args.cse_home)  # a leftover service would mix into the next trial
+    return trial
+
+
+def finish(args, client):
+    """Collect what an interrupted admitted trial left behind. Its slot stays used."""
+    dataset = load_dataset(args)
+    if args.slot != len(dataset['trials']) or 'raw_records' in dataset['trials'][-1]:
+        raise APIError('finish applies only to the last admitted trial, and only if its records were not captured')
+    trial = dataset['trials'][-1]
+    if now_ms() < trial['window_end_ms'] + 1000 * SETTLE_S:
+        raise APIError('The admitted window has not ended; leave the deployment untouched and try again later')
+    if 'controller_events' not in trial:
+        read_outcome(client, trial)
+    collect(dataset, args.dataset, trial, deployment.raw_paths(args.cse_home.resolve()))
+    write_json(args.dataset, dataset)
+    return trial
+
+
+def slot_range(text):
+    first, _, last = text.partition('-')
+    numbers = range(int(first), int(last or first) + 1)
+    if not numbers or numbers[0] < 1 or numbers[-1] > 40:
+        raise argparse.ArgumentTypeError('use N or N-M within 1-40')
+    return numbers
 
 
 def main():
@@ -193,60 +423,71 @@ def main():
     declare = actions.add_parser('plan', help='Offline dry-run; print schedule or create a new dataset')
     declare.add_argument('--experiment-id', required=True)
     declare.add_argument('--kind', choices=('mock', 'live'), required=True)
+    declare.add_argument('--rehearsal', action='store_true', help='Label the dataset and every report as a rehearsal')
     declare.add_argument('--dataset', type=Path)
-    for mode in ('preflight', 'trial'):
-        sub = actions.add_parser(mode)
+    check = actions.add_parser('check', help='Before a start: official OM2M copy, free ports, no other deployment')
+    subs = {}
+    for name, text in (('preflight', 'Read-only check of the running deployment'),
+                       ('trial', 'Run one slot on the running deployment'),
+                       ('run', 'For each slot: start a fresh deployment, run the trial, stop it'),
+                       ('finish', 'Collect the records of an interrupted admitted trial')):
+        sub = subs[name] = actions.add_parser(name, help=text)
         add_target(sub)
         sub.add_argument('--dataset', required=True, type=Path)
-        sub.add_argument('--slot', required=True, type=int, choices=range(1, 41), metavar='1–40')
-        sub.add_argument('--setup', type=Path, help='Sanitized operator attestation for the current deployment')
-        if mode == 'trial':
+        if name == 'run':
+            sub.add_argument('--slots', required=True, type=slot_range, metavar='N-M')
+            sub.add_argument('--controller-cmd', default='node-red --settings controller/settings.js')
+        else:
+            sub.add_argument('--slot', required=True, type=int, choices=range(1, 41), metavar='1–40')
+        if name != 'finish':
+            sub.add_argument('--setup', type=Path, help='Sanitized operator attestation for the deployment')
+        if name in ('trial', 'run'):
             sub.add_argument('--observe', type=int, default=20, choices=range(5, 61), metavar='5–60')
+    for sub in (declare, check, subs['run'], subs['finish']):
+        sub.add_argument('--cse-home', type=Path, default=deployment.ROOT / 'runtime' / 'om2m',
+                         help='CSE copy made by nf.py prepare-cse (default: runtime/om2m)')
     args = parser.parse_args()
     try:
         if args.action == 'plan':
-            dataset = plan(args.experiment_id, args.kind)
+            dataset = plan(args.experiment_id, args.kind, rehearsal=args.rehearsal)
+            if args.kind == 'live':
+                # Older records stay out of the captures that follow.
+                dataset['raw_log_mark'] = deployment.mark(deployment.raw_paths(args.cse_home.resolve()))
             if args.dataset:
                 write_json(args.dataset, dataset, create=True)
             print(json.dumps(dataset, indent=2))
             return 0
+        if args.action == 'check':
+            print(json.dumps(deployment.check_stopped(args.cse_home), indent=2))
+            return 0
         client = client_from(args)
+        if args.action in ('run', 'finish') and args.kind != 'live':
+            raise APIError(f'{args.action} is for live deployments only')
         with dataset_lock(args.dataset), target_lock(client):
-            dataset = json.loads(args.dataset.read_text(encoding='utf-8'))
-            declared = plan(dataset['experiment_id'], args.kind)
-            if any(dataset[key] != declared[key] for key in ('evidence_kind', 'schedule', 'protocol')):
-                raise APIError('Dataset does not match this target kind or paired protocol')
-            if args.slot != len(dataset['trials']) + 1:
-                raise APIError('Select the next unadmitted slot explicitly; admitted slots cannot be rerun')
-            if dataset['trials'] and now_ms() < dataset['trials'][-1]['window_end_ms']:
-                raise APIError('The previous admitted window has not ended; do not reset or change modes yet')
-            slot = dataset['schedule'][args.slot - 1]
-            try:
-                setup = readiness_metadata(args.kind, slot['condition'], args.setup)
-                if args.kind == 'live' and dataset['trials']:
-                    reference = dataset['trials'][0]['setup']
-                    changed = [name for name in FIXED_FACTORS if setup[name] != reference[name]]
-                    if changed:
-                        raise APIError('Fixed experimental factors changed: ' + ', '.join(changed))
-            except APIError as exc:
-                if args.action == 'trial':
-                    dataset['setup_failures'].append({**slot, 'at_ms': now_ms(), 'reason': str(exc)})
-                    write_json(args.dataset, dataset)
-                raise
-            if args.action == 'preflight':
-                status = client.status()
-                print(json.dumps({'target_kind': args.kind, 'slot': slot, 'ready_run_id': status['run_id'],
-                                  'currently_normal': normal(status), 'mode_setup': setup}, indent=2))
+            if args.action == 'run':
+                if args.setup is None or not client.authorized:
+                    raise APIError('run requires --setup and --confirm-target')
+                os.environ.setdefault('TEST_TOKEN', secrets.token_urlsafe(32))
+                for args.slot in args.slots:
+                    trial = run_slot(args, client)
+                    found = problems(trial)
+                    print(f"slot {args.slot} {trial['condition']}: {trial['run_id']} "
+                          + ('; '.join(found) or 'recorded'), flush=True)
+                    if found:
+                        parser.exit(1, 'Stopped: the trial stays in the dataset. Fix the cause, then continue '
+                                       'with the next slot.\n')
                 return 0
-            if not client.authorized or os.getenv('TEST_MODE') != 'true' or not os.getenv('TEST_TOKEN'):
-                raise APIError('Trial requires --confirm-target, TEST_MODE=true and TEST_TOKEN')
-            trial = execute(client, dataset, args.dataset, slot, setup, args.observe)
+            if args.action == 'finish':
+                trial = finish(args, client)
+            else:
+                trial = one_slot(args, client, load_dataset(args), args.setup)
+                if trial is None:
+                    return 0
             print(json.dumps(trial, indent=2))
-            return 1 if any(trial.get(key) for key in
-                            ('injection_error', 'diagnostic_error', 'controller_events_error')) else 0
+            return 1 if problems(trial) else 0
     except APIError as exc:
         parser.exit(1, f'{api_diagnostic(exc)}\n')
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except (DeploymentError, ValueError, KeyError, TypeError, OSError) as exc:
         parser.exit(1, f'{exc}\n')
     except KeyboardInterrupt:
         parser.exit(130, 'Interrupted. Any admitted trial stays in the dataset.\n')

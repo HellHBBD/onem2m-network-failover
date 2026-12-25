@@ -189,12 +189,14 @@ def aggregate(manifest, trials, attempts, measurement_status):
     e04_status = ("PROTOCOL_DEVIATION" if schedule_issues else
                   "INCOMPLETE" if len(pairs) != 20 or any(groups[mode]["admitted"] != 20 for mode in CONDITIONS)
                   else "PROTOCOL_DEVIATION" if deviations else "MANIFEST_CHECKS_MET")
-    live = manifest["evidence_kind"] == "live"
+    rehearsal = manifest.get("purpose") == "rehearsal"
+    label = "SYNTHETIC_ONLY" if manifest["evidence_kind"] != "live" else "REHEARSAL_ONLY" if rehearsal else None
     return {
+        "purpose": manifest.get("purpose"),
         "experiment_id": manifest["experiment_id"], "evidence_kind": manifest["evidence_kind"],
         "conditions": groups, "paired_notification_minus_polling": paired, "matched_pairs": len(matched),
         "pair_ids": list(pairs), "first_condition_counts": dict(first_counts), "manifest_deviations": deviations,
-        "acceptance": {key: {"status": status if live else "SYNTHETIC_ONLY", "computed_status": status}
+        "acceptance": {key: {"status": label or status, "computed_status": status}
                        for key, status in {"E01": e01_status, "E02": e02_status, "E04": e04_status}.items()},
         "measurement_status": dict(measurement_status),
         "setup_failures": manifest.get("setup_failures"),
@@ -218,12 +220,17 @@ def stat_row(label, row):
 
 def markdown(summary, trials):
     kind = summary["evidence_kind"].upper()
+    rehearsal = summary["purpose"] == "rehearsal"
+    if rehearsal:
+        kind = f"REHEARSAL ({kind})"
     lines = [f"# {kind} comparison: {cell(summary['experiment_id'])}", ""]
-    if kind == "SYNTHETIC":
+    if rehearsal:
+        lines += ["**Rehearsal data — not part of the formal experiment.**", ""]
+    if summary["evidence_kind"] == "synthetic":
         lines += ["**Synthetic data — not acceptance or live experiment evidence.**", ""]
     lines += ["## Acceptance indicators", ""]
     for key, result in summary["acceptance"].items():
-        computed = f" (fixture calculation: {result['computed_status']})" if kind == "SYNTHETIC" else ""
+        computed = f" (calculated: {result['computed_status']})" if result["status"].endswith("_ONLY") else ""
         lines.append(f"- **{key}: {result['status']}**{computed}")
     lines += ["", "E01 uses all admitted Notification trials (19 of 20 required). E02 uses timely successes "
               "with valid confirmation timings (P95 ≤3000 ms); incomplete timing coverage is partial. "
@@ -298,7 +305,8 @@ def svg(summary, trials):
     """Plot individual trial values on a shared scale per endpoint."""
     keys = ("acquisition_ms", "detection_ms", "confirmation_ms", "fault_to_confirmation_ms",
             "timely_confirmation_ms", "http_count")
-    title = escape(f"{summary['evidence_kind'].upper()} comparison: {summary['experiment_id']}")
+    label = "REHEARSAL " if summary["purpose"] == "rehearsal" else ""
+    title = escape(f"{label}{summary['evidence_kind'].upper()} comparison: {summary['experiment_id']}")
     height = 56 + 108 * len(keys)
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 {height}" role="img" '
              'aria-labelledby="title desc">', f'<title id="title">{title}</title>',

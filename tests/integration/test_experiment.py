@@ -6,13 +6,15 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from acceptance import run_checks
 from analysis_evidence import http_counts
 from api_client import APIError, Client, FramedConnection
-from experiment import execute, plan, write_json
+from deployment import DeploymentError, OFFICIAL_CORE_SHA256, mark
+from experiment import Recorder, execute, finish, load_dataset, one_slot, plan, problems, slot_range, write_json
 from mock_api import Handler, MockAPI, MockServer
 from test_acceptance_transport import TOKEN, running
 
@@ -356,6 +358,119 @@ class ClientSmoke(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=3)
+
+
+class LiveRunnerTest(unittest.TestCase):
+    """Admission checks and record capture with a synthetic deployment."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.log = self.home / 'log.out'
+        self.log.write_text('before\n')
+        self.paths = {'cse': self.log, 'runs': self.home / 'runs.jsonl'}
+        self.paths['runs'].touch()
+        self.facts = {'revision': {'commit': 'a' * 40, 'modified': False}, 'settings_sha256': 'b',
+                      'settings': {'cse_base_url': 'http://127.0.0.1:8080/x', 'controller_url': 'http://127.0.0.1:1880',
+                                   'device_url': 'http://127.0.0.1:8001'},
+                      'om2m': {'sha256': OFFICIAL_CORE_SHA256}, 'processes': {'cse': [1, 2]}}
+        self.args = Mock(kind='live', action='trial', slot=1, observe=5, dataset=self.home / 'live.json',
+                         cse_home=self.home)
+        self.dataset = plan('live fixture', 'live')
+        self.dataset['raw_log_mark'] = mark(self.paths)
+        self.setup_file = self.home / 'setup.json'
+        self.attestation = {'condition': 'polling', 'dashboard_refresh_off': True, **dict.fromkeys(
+            ('platform_validation', 'mode_and_subscriptions', 'software_revision', 'config_revision',
+             'environment', 'clock_quality', 'measurement_sources'), 'recorded')}
+        self.setup_file.write_text(json.dumps(self.attestation))
+        self.client = Mock(port=1880, authorized=True)
+        ready = {'run_id': 'new-run', 'control_status': 'IDLE', 'active_path': 'A',
+                 'pending_command_id': None, 'last_command_id': None}
+        self.client.status.side_effect = [{'run_id': 'initial'}, *[ready] * 5]
+        self.client.reset.return_value = 'new-run'
+        self.client.call.return_value = {'run_id': 'new-run', 'items': []}
+        self.inspect = patch('experiment.deployment.inspect', side_effect=lambda: (self.facts, self.home)).start()
+        patch('experiment.deployment.raw_paths', return_value=self.paths).start()
+        self.mode = patch('experiment.deployment.run_mode', return_value='polling').start()
+        patch('experiment.wait_status').start()
+        patch('experiment.normal', return_value=True).start()
+        patch.dict(os.environ, {'TEST_MODE': 'true', 'TEST_TOKEN': 'test', 'TELEMETRY_ACQUISITION_MODE': 'polling'}).start()
+        self.addCleanup(patch.stopall)
+
+    def run_one(self):
+        # execute() binds its defaults at definition, so shorten the window and the waits here.
+        short = lambda *args, **kw: execute(*args, **kw, sleep=lambda _: None, window_ms=50)
+        with patch('experiment.execute', side_effect=short):
+            return one_slot(self.args, self.client, self.dataset, self.setup_file)
+
+    def refused(self, reason):
+        with self.assertRaisesRegex((APIError, DeploymentError, ValueError), reason):
+            self.run_one()
+        saved = json.loads(self.args.dataset.read_text())
+        self.assertEqual(saved['trials'], [])
+        self.assertRegex(saved['setup_failures'][-1]['reason'], reason)
+        self.client.inject.assert_not_called()
+
+    def test_trial_records_deployment_clock_and_new_log_bytes(self):
+        self.client.inject.side_effect = lambda *_: self.log.write_text('before\nduring\n')
+        trial = self.run_one()
+        self.assertEqual(problems(trial), [])
+        self.assertEqual(trial['deployment']['om2m']['sha256'], OFFICIAL_CORE_SHA256)
+        self.assertEqual(trial['deployment_after']['processes'], self.facts['processes'])
+        self.assertGreaterEqual(len(trial['clock_samples']), 1)
+        self.assertEqual((self.home / 'live.records' / 'T01' / 'log.out').read_text(), 'during\n')
+        self.assertEqual(self.dataset['raw_log_mark'], mark(self.paths))
+
+    def test_refusals_before_admission(self):
+        self.inspect.side_effect = DeploymentError('not the official OM2M 1.4.1 build')
+        self.refused('not the official')
+        self.inspect.side_effect = lambda: (self.facts, self.home)
+        self.facts['revision']['modified'] = True
+        self.refused('uncommitted changes')
+        self.facts['revision']['modified'] = False
+        self.client.port = 1999
+        self.refused('not the Controller')
+        self.client.port = 1880
+        self.setup_file.write_text(json.dumps({**self.attestation, 'environment': '/home/someone'}))
+        self.refused('personal path')
+
+    def test_wrong_controller_mode_is_a_setup_failure(self):
+        self.mode.return_value = 'notification'
+        self.refused('runs in notification mode')
+
+    def test_changed_deployment_is_refused(self):
+        self.dataset['trials'].append({'deployment': {**self.facts, 'settings_sha256': 'other'}})
+        with self.assertRaisesRegex(DeploymentError, 'differs from the first admitted trial: settings_sha256'):
+            Recorder(self.dataset, self.args.dataset)
+
+    def test_interrupted_trial_is_finished_once_and_not_replaced(self):
+        self.client.inject.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_one()
+        time.sleep(0.06)
+        saved = load_dataset(self.args)
+        self.assertNotIn('raw_records', saved['trials'][0])
+        self.args.slot = 2
+        with self.assertRaisesRegex(APIError, 'run the finish command first'):
+            one_slot(self.args, self.client, saved, self.setup_file)
+        self.args.slot = 1
+        with self.assertRaisesRegex(APIError, 'cannot be rerun'):
+            one_slot(self.args, self.client, saved, self.setup_file)
+        with patch('experiment.SETTLE_S', 0):
+            trial = finish(self.args, self.client)
+        self.assertEqual(trial['runner_state'], 'INTERRUPTED_OR_IN_PROGRESS')
+        self.assertIn('controller_events', trial)
+        self.assertIn('raw_records', load_dataset(self.args)['trials'][0])
+        with self.assertRaisesRegex(APIError, 'only if its records were not captured'):
+            finish(self.args, self.client)
+
+    def test_slot_range(self):
+        self.assertEqual(list(slot_range('3')), [3])
+        self.assertEqual(list(slot_range('1-3')), [1, 2, 3])
+        for value in ('0-2', '4-3', '39-41'):
+            with self.assertRaises(Exception):
+                slot_range(value)
 
 
 if __name__ == '__main__':

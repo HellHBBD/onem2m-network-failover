@@ -45,13 +45,85 @@ python tests/integration/experiment.py preflight --kind mock --url http://127.0.
 
 `plan` is offline and can print the 40-slot schedule without creating a file. `preflight` only reads the selected target. Both omit fault injection. A mock rehearsal may use `trial` with the same arguments plus `--confirm-target http://127.0.0.1:8765`; it takes at least 60 seconds and remains synthetic.
 
-For live measurements, declare an independent `--kind live` dataset. For each numbered slot, A starts and validates the selected mode and subscriptions using the team's orchestration; there is no public mode-query or mode-switch API. Set the CLI's `TELEMETRY_ACQUISITION_MODE` to the deployed mode and supply `--setup runtime/c/setup.json`. That file is an operator attestation: `condition` (`polling` or `notification`), `dashboard_refresh_off` (`true`), and sanitized strings `platform_validation`, `mode_and_subscriptions`, `software_revision`, `config_revision`, `environment`, `clock_quality`, and `measurement_sources` referencing the relevant validation and evidence. The software revision, shared configuration revision, and environment descriptions must match the first admitted slot; capture mode-dependent setup separately in `mode_and_subscriptions`. An attestation is not API verification of the mode. `seed: null` identifies the fixed deterministic PERSISTENT script.
-
-After read-only preflight, use `trial --kind live --url <origin> --confirm-target <origin> --dataset <dataset> --slot <number> --setup <file>`. The runner coordinates a fresh reset, waits for healthy A/IDLE, repeats the check after a three-second warm-up, records admission and dispatch intent durably, then attempts injection once. It makes no further reads during the 60-second window. After the window it saves the Controller's `/api/events` response in the trial as `controller_events`; the post-window API status is diagnostic only. Select the next slot explicitly; setup failures may be retried before admission, but a failed or interrupted admitted slot cannot be replaced. After an interruption, keep the deployment untouched until the admitted window ends and preserve whatever evidence is available. An unresolved intent is neither a counted HTTP attempt nor proof that no request was sent. A correlated receiver observation supplies a lower bound; full count coverage needs sender evidence and the usual coverage checks.
+Live trials follow the [experiment procedure](#full-40-trial-experiment). The runner coordinates a fresh reset, waits for healthy A/IDLE, repeats the check after a three-second warm-up, records admission and dispatch intent durably, then attempts injection once. It makes no further requests during the 60-second window. After the window it saves the Controller's `/api/events` response in the trial as `controller_events`; the post-window API status is diagnostic only. Setup failures may be retried before admission, but a failed or interrupted admitted slot cannot be replaced. An unresolved intent is neither a counted HTTP attempt nor proof that no request was sent.
 
 An expired window prevents an unsent injection but does not remove its admitted slot. The local deadline does not establish when an already-dispatched operation applies remotely. Verify the remote Run before retrying setup after an uncertain reset. An acknowledged injection without a matched sender attempt does not establish a complete request count.
 
+## Full 40-trial experiment
+
+Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes.
+
+`python` below is an interpreter with `requirements-dev.txt` installed, as described at the top of this page. `OM2M_JAVA` must point to Java 8.
+
+### Before starting
+
+1. Agree with the team that nobody uses this host's deployment, and close every Dashboard tab. The tools cannot detect an open Dashboard.
+2. Check out the agreed revision without local changes. A formal trial is refused on a modified checkout.
+3. Prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first.
+4. Keep the host awake and on power. A suspended host or a stepped clock invalidates the timings of that trial.
+5. Run `python tests/integration/experiment.py check`. It fails if the ports are in use, if another service or `nf.py start` of this checkout is running, or if the copy does not contain the official `org.eclipse.om2m.core` bundle.
+6. Run one rehearsal pair with `plan --rehearsal` and `--slots 1-2`, then build and analyse it as shown below. Use a separate dataset outside the repository.
+
+Write `runtime/c/setup.json` once. It is the operator's statement; do not put identities, tokens or personal paths in it. `run` adds the mode, the commit and the settings hash itself.
+
+```json
+{
+  "dashboard_refresh_off": true,
+  "platform_validation": "om2m/VERIFICATION.md, official 1.4.1 release",
+  "environment": "one Linux host, loopback only, OpenJDK 8, Node-RED 5.0.12",
+  "clock_quality": "one host; samples recorded per trial",
+  "measurement_sources": "runtime/measurements and the CSE log"
+}
+```
+
+### Run, build and analyse
+
+```bash
+export OM2M_JAVA=/usr/lib/jvm/java-8-openjdk/bin/java
+mkdir -p runtime/c
+python tests/integration/experiment.py plan --kind live --experiment-id formal-2026-12-28 \
+  --dataset runtime/c/formal.json
+python tests/integration/experiment.py run --kind live --url http://127.0.0.1:1880 \
+  --confirm-target http://127.0.0.1:1880 --dataset runtime/c/formal.json \
+  --setup runtime/c/setup.json --slots 1-40
+
+python tests/integration/build_evidence.py --dataset runtime/c/formal.json --out-dir runtime/c/evidence
+python tests/integration/analysis.py --dataset runtime/c/formal.json \
+  --device runtime/c/evidence/device.jsonl --controller runtime/c/evidence/controller.jsonl \
+  --evidence runtime/c/evidence/evidence.json --out-dir runtime/c/report
+```
+
+`run` creates a `TEST_TOKEN` for the session if none is set, and never reads the CSE identities. If Node-RED needs another start command, pass it with `--controller-cmd`; use a command that runs Node-RED directly, not a wrapper script that leaves it running.
+
+`preflight` and `trial` do the same for one `--slot` on a deployment that you started yourself. They need `TEST_MODE=true`, the `TEST_TOKEN` of that deployment, `TELEMETRY_ACQUISITION_MODE`, and a setup file that also contains `condition`, `mode_and_subscriptions`, `software_revision` and `config_revision`.
+
+### When something fails
+
+| Situation | What to do |
+|---|---|
+| A slot fails before admission (listed in `setup_failures`) | Fix the cause and run the same slot again. |
+| `run` stops after a trial with a recorded problem | The trial stays in the dataset and counts. Fix the cause and continue with the next slot. |
+| The failover itself fails or is late | This is a result, not an error. `run` continues. |
+| `run` is interrupted inside an admitted window | Leave the services running until the 60 seconds are over. Run `experiment.py finish --kind live --url http://127.0.0.1:1880 --dataset runtime/c/formal.json --slot N`, then `nf.py stop`, and continue with slot N+1. |
+| The services or the host went down inside a window | Run the same `finish` command. It still copies the raw logs. The outcome stays unresolved without the Controller's event history. |
+| `check` reports a leftover process | Stop it only if it belongs to this experiment, then check again. |
+
+To continue, use `--slots` with the remaining range, for example `--slots 13-40`. Never delete or edit the dataset, its `.records` folder or `runtime/measurements`, and do not declare a new dataset to replace admitted trials. Do not prepare a new CSE copy or change the revision or settings halfway: the runner refuses a deployment that differs from the first admitted trial.
+
+### What is recorded
+
+Each admitted trial holds its mode, order, seed, commit, settings without secrets, OM2M bundle and SHA-256, the process ID and start time of each service before and after the window, and one wall-clock/monotonic sample per second. `<dataset>.records/T01/` and so on hold the exact bytes that each raw log gained since the previous trial, with SHA-256 values in the dataset. This also protects against OM2M's log rotation, which keeps only about 20 MB. **The `.records` folder contains OM2M's `log.out`. Treat it as confidential and do not publish it.**
+
+`build_evidence.py` reads only the dataset and these copies. It refuses to write anything if a trial has a missing or different OM2M build. For other problems it leaves the value out and gives the reason, which the report lists with the trial:
+
+- **HTTP counts.** Device and Controller requests come from their attempt logs. OM2M's requests come from the `Request to be send` lines of `log.out`, checked against its `Notifier` lines. Each notification takes the Run ID of the CREATE that caused it, and every request belongs to a window by its own start time. A count is complete only if all logs are intact and unmixed, the same processes ran before and after the window, and the attempt logs agree with the separate measurements.
+- **Clocks.** `clock.device`, `clock.controller` and `clock.cross_process` are attested only if the samples cover the window, the wall clock did not move against the monotonic clock, and all three services were found on this host before and after the window. A recorded step sets them to false; a missing check leaves them out.
+
+Not covered: requests by `nf.py` during startup are not logged by A's tools, so the setup traffic in the report is incomplete. A Dashboard request leaves no record; its absence rests on the operator's statement.
+
 ## Offline reports and figures
+
+For live trials, use the inputs written by `build_evidence.py` as shown above. The general form is:
 
 ```bash
 python tests/integration/analysis.py --dataset runtime/c/dataset.json \
