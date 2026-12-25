@@ -51,7 +51,7 @@ An expired window prevents an unsent injection but does not remove its admitted 
 
 ## Full 40-trial experiment
 
-Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes.
+Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes. The preparation below, with the history fill and the rehearsal pair, takes about 15 minutes more.
 
 `python` below is an interpreter with `requirements-dev.txt` installed, as described at the top of this page. `OM2M_JAVA` must point to Java 8.
 
@@ -59,10 +59,12 @@ Linux only. `experiment.py run` handles one slot at a time: it checks that nothi
 
 1. Agree with the team that nobody uses this host's deployment, and close every Dashboard tab. The tools cannot detect an open Dashboard.
 2. Check out the agreed revision without local changes. A formal trial is refused on a modified checkout.
-3. Prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first.
+3. On that frozen commit, prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first.
 4. Keep the host awake and on power. A suspended host or a stepped clock invalidates the timings of that trial.
 5. Run `python tests/integration/experiment.py check`. It fails if the ports are in use, if another service or `nf.py start` of this checkout is running, or if the copy does not contain the official `org.eclipse.om2m.core` bundle.
-6. Run one rehearsal pair with `plan --rehearsal` and `--slots 1-2`, then build and analyse it as shown below. Use a separate dataset outside the repository.
+6. [Fill the telemetry history](#fill-the-telemetry-history), confirm it, and stop the deployment. **Do not prepare a new CSE copy after this step**: that would empty the history again. If a new copy becomes necessary before slot 1, repeat from step 3.
+7. Run one rehearsal pair on the same copy, then build and analyse it.
+8. Only now declare the formal dataset with `plan`. It starts after the existing log records, so the fill and the rehearsal stay out of it.
 
 Write `runtime/c/setup.json` once. It is the operator's statement; do not put identities, tokens or personal paths in it. `run` adds the mode, the commit and the settings hash itself.
 
@@ -75,6 +77,64 @@ Write `runtime/c/setup.json` once. It is the operator's statement; do not put id
   "measurement_sources": "runtime/measurements and the CSE log"
 }
 ```
+
+### Fill the telemetry history
+
+Every telemetry query reads the whole retained history, which grows by about 67 records per slot up to its limit of 600. Without a fill, the first nine or so trials would run with a shorter history and faster queries than the later ones. In a benchmark on the official release, one read took about 1 ms with one record and 16 ms with 600. Both modes are affected. Agree on the fill with A and B, and state it in the report.
+
+Start the normal deployment without injecting a fault:
+
+```bash
+export OM2M_JAVA=/usr/lib/jvm/java-8-openjdk/bin/java
+python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m device_agent" \
+  --controller-cmd "node-red --settings controller/settings.js"
+```
+
+Leave it running for at least 11 minutes after `ready:` appears; telemetry is sent once per second. Then, in a second terminal and **before stopping**, because the CSE stops with the deployment, ask the CSE how many records it holds:
+
+```bash
+python - <<'PY'
+import os
+from pathlib import Path
+from om2m.client import OM2MClient
+from om2m.settings import load_env_file, load_identities, load_settings
+env = dict(os.environ)
+load_env_file(Path("config/secrets/platform.env"), env)
+settings = load_settings(env)
+viewer = OM2MClient(base_url=settings["cse_base_url"], originator=load_identities(env)["VIEWER"].originator,
+                    device_ae_name=settings["device_ae_name"], controller_ae_name=settings["controller_ae_name"])
+print("telemetry instances in the CSE:", len(viewer.list_cins("telemetry")))
+PY
+```
+
+This only reads, uses the read-only Viewer identity, and prints no secret. It must report 600. If it reports fewer, wait and repeat it. As a secondary check, `grep -c '"class":"telemetry_publication"' runtime/measurements/attempts-device.jsonl` should be above 600. It counts every attempt in that file, including failed ones and those of earlier runs, so it does not replace the query.
+
+Then stop the deployment:
+
+```bash
+python scripts/nf.py stop
+```
+
+Wait until the start command in the first terminal has ended, which takes a few seconds, and check that nothing is left:
+
+```bash
+python tests/integration/experiment.py check
+```
+
+Run the rehearsal pair on the same copy, after writing `runtime/c/setup.json`. Keep its data outside the repository:
+
+```bash
+mkdir -p -m 700 ~/onem2m-rehearsal
+python tests/integration/experiment.py plan --kind live --rehearsal --experiment-id rehearsal \
+  --dataset ~/onem2m-rehearsal/rehearsal.json
+python tests/integration/experiment.py run --kind live --url http://127.0.0.1:1880 \
+  --confirm-target http://127.0.0.1:1880 --dataset ~/onem2m-rehearsal/rehearsal.json \
+  --setup runtime/c/setup.json --slots 1-2
+```
+
+Build and analyse it with the commands of the next section and the paths of this dataset. Both trials should be reported as `complete`.
+
+The fill covers telemetry only. The other histories still grow during the 40 trials: each slot adds one command, one ACK and three state records. Commands and ACKs reach about 40, and state reaches its limit of 100 around slot 34. They are read only a few times per trial. Their effect on the timings was not measured; state this in the report.
 
 ### Run, build and analyse
 
@@ -104,11 +164,11 @@ python tests/integration/analysis.py --dataset runtime/c/formal.json \
 | A slot fails before admission (listed in `setup_failures`) | Fix the cause and run the same slot again. |
 | `run` stops after a trial with a recorded problem | The trial stays in the dataset and counts. Fix the cause and continue with the next slot. |
 | The failover itself fails or is late | This is a result, not an error. `run` continues. |
-| `run` is interrupted inside an admitted window | Leave the services running until the 60 seconds are over. Run `experiment.py finish --kind live --url http://127.0.0.1:1880 --dataset runtime/c/formal.json --slot N`, then `nf.py stop`, and continue with slot N+1. |
+| `run` is interrupted inside an admitted window | Leave the services running until the 60 seconds are over. Run `experiment.py finish --kind live --url http://127.0.0.1:1880 --dataset runtime/c/formal.json --slot N`, then `nf.py stop`. Wait until `experiment.py check` passes, and continue with slot N+1. |
 | The services or the host went down inside a window | Run the same `finish` command. It still copies the raw logs. The outcome stays unresolved without the Controller's event history. |
 | `check` reports a leftover process | Stop it only if it belongs to this experiment, then check again. |
 
-To continue, use `--slots` with the remaining range, for example `--slots 13-40`. Never delete or edit the dataset, its `.records` folder or `runtime/measurements`, and do not declare a new dataset to replace admitted trials. Do not prepare a new CSE copy or change the revision or settings halfway: the runner refuses a deployment that differs from the first admitted trial.
+To continue, use `--slots` with the remaining range, for example `--slots 13-40`. Never delete or edit the dataset, its `.records` folder or `runtime/measurements`, and do not declare a new dataset to replace admitted trials. Do not change the revision or settings halfway: the runner refuses a deployment that differs from the first admitted trial. Do not prepare a new CSE copy either: the runner cannot detect one made from the same official build, and its history would be empty.
 
 ### What is recorded
 
