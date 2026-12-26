@@ -45,13 +45,166 @@ python tests/integration/experiment.py preflight --kind mock --url http://127.0.
 
 `plan` is offline and can print the 40-slot schedule without creating a file. `preflight` only reads the selected target. Both omit fault injection. A mock rehearsal may use `trial` with the same arguments plus `--confirm-target http://127.0.0.1:8765`; it takes at least 60 seconds and remains synthetic.
 
-For live measurements, declare an independent `--kind live` dataset. For each numbered slot, A starts and validates the selected mode and subscriptions using the team's orchestration; there is no public mode-query or mode-switch API. Set the CLI's `TELEMETRY_ACQUISITION_MODE` to the deployed mode and supply `--setup runtime/c/setup.json`. That file is an operator attestation: `condition` (`polling` or `notification`), `dashboard_refresh_off` (`true`), and sanitized strings `platform_validation`, `mode_and_subscriptions`, `software_revision`, `config_revision`, `environment`, `clock_quality`, and `measurement_sources` referencing the relevant validation and evidence. The software revision, shared configuration revision, and environment descriptions must match the first admitted slot; capture mode-dependent setup separately in `mode_and_subscriptions`. An attestation is not API verification of the mode. `seed: null` identifies the fixed deterministic PERSISTENT script.
-
-After read-only preflight, use `trial --kind live --url <origin> --confirm-target <origin> --dataset <dataset> --slot <number> --setup <file>`. The runner coordinates a fresh reset, waits for healthy A/IDLE, repeats the check after a three-second warm-up, records admission and dispatch intent durably, then attempts injection once. It makes no further reads during the 60-second window. After the window it saves the Controller's `/api/events` response in the trial as `controller_events`; the post-window API status is diagnostic only. Select the next slot explicitly; setup failures may be retried before admission, but a failed or interrupted admitted slot cannot be replaced. After an interruption, keep the deployment untouched until the admitted window ends and preserve whatever evidence is available. An unresolved intent is neither a counted HTTP attempt nor proof that no request was sent. A correlated receiver observation supplies a lower bound; full count coverage needs sender evidence and the usual coverage checks.
+Live trials follow the [experiment procedure](#full-40-trial-experiment). The runner coordinates a fresh reset, waits for healthy A/IDLE, repeats the check after a three-second warm-up, records admission and dispatch intent durably, then attempts injection once. It makes no further requests during the 60-second window. After the window it saves the Controller's `/api/events` response in the trial as `controller_events`; the post-window API status is diagnostic only. Setup failures may be retried before admission, but a failed or interrupted admitted slot cannot be replaced. An unresolved intent is neither a counted HTTP attempt nor proof that no request was sent.
 
 An expired window prevents an unsent injection but does not remove its admitted slot. The local deadline does not establish when an already-dispatched operation applies remotely. Verify the remote Run before retrying setup after an uncertain reset. An acknowledged injection without a matched sender attempt does not establish a complete request count.
 
+## Full 40-trial experiment
+
+Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes. The preparation below, with the history fill and the rehearsal pair, takes about 15 minutes more.
+
+`python` below is an interpreter with `requirements-dev.txt` installed, as described at the top of this page. `OM2M_JAVA` must point to Java 8.
+
+### Before starting
+
+1. Agree with the team that nobody uses this host's deployment, and close every Dashboard tab. The tools cannot detect an open Dashboard.
+2. Check out the agreed revision without local changes. A formal trial is refused on a modified checkout.
+3. On that frozen commit, prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first.
+4. Keep the host awake and on power. A suspended host or a stepped clock invalidates the timings of that trial.
+5. Run `python tests/integration/experiment.py check`. It fails if the ports are in use, if another service or `nf.py start` of this checkout is running, or if the copy does not contain the official `org.eclipse.om2m.core` bundle.
+6. [Fill the telemetry history](#fill-the-telemetry-history), confirm it, and stop the deployment. **Do not prepare a new CSE copy after this step**: that would empty the history again. If a new copy becomes necessary before slot 1, repeat from step 3.
+7. Run one rehearsal pair on the same copy, then build and analyse it.
+8. Only now declare the formal dataset with `plan`. It starts after the existing log records, so the fill and the rehearsal stay out of it.
+
+Write `runtime/c/setup.json` once. It is the operator's statement; do not put identities, tokens or personal paths in it. `run` adds the mode, the commit and the settings hash itself.
+
+```json
+{
+  "dashboard_refresh_off": true,
+  "platform_validation": "om2m/VERIFICATION.md, official 1.4.1 release",
+  "environment": "one Linux host, loopback only, OpenJDK 8, Node-RED 5.0.12",
+  "clock_quality": "one host; samples recorded per trial",
+  "measurement_sources": "runtime/measurements and the CSE log"
+}
+```
+
+### Fill the telemetry history
+
+Every telemetry query reads the whole retained history, which grows by about 67 records per slot up to its limit of 600. Without a fill, the first nine or so trials would run with a shorter history and faster queries than the later ones. In a benchmark on the official release, one read took about 1 ms with one record and 16 ms with 600. Both modes are affected. Agree on the fill with A and B, and state it in the report.
+
+Start the normal deployment without injecting a fault:
+
+```bash
+export OM2M_JAVA=/usr/lib/jvm/java-8-openjdk/bin/java
+python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m device_agent" \
+  --controller-cmd "node-red --settings controller/settings.js"
+```
+
+Leave it running for at least 11 minutes after `ready:` appears; telemetry is sent once per second. Then, in a second terminal and **before stopping**, because the CSE stops with the deployment, ask the CSE how many records it holds:
+
+```bash
+python - <<'PY'
+import os
+from pathlib import Path
+from om2m.client import OM2MClient
+from om2m.settings import load_env_file, load_identities, load_settings
+env = dict(os.environ)
+load_env_file(Path("config/secrets/platform.env"), env)
+settings = load_settings(env)
+viewer = OM2MClient(base_url=settings["cse_base_url"], originator=load_identities(env)["VIEWER"].originator,
+                    device_ae_name=settings["device_ae_name"], controller_ae_name=settings["controller_ae_name"])
+print("telemetry instances in the CSE:", len(viewer.list_cins("telemetry")))
+PY
+```
+
+This only reads, uses the read-only Viewer identity, and prints no secret. It must report 600. If it reports fewer, wait and repeat it. As a secondary check, `grep -c '"class":"telemetry_publication"' runtime/measurements/attempts-device.jsonl` should be above 600. It counts every attempt in that file, including failed ones and those of earlier runs, so it does not replace the query.
+
+Then stop the deployment:
+
+```bash
+python scripts/nf.py stop
+```
+
+Wait until the start command in the first terminal has ended, which takes a few seconds, and check that nothing is left:
+
+```bash
+python tests/integration/experiment.py check
+```
+
+Run the rehearsal pair on the same copy, after writing `runtime/c/setup.json`. Keep its data outside the repository:
+
+```bash
+mkdir -p -m 700 ~/onem2m-rehearsal
+python tests/integration/experiment.py plan --kind live --rehearsal --experiment-id rehearsal \
+  --dataset ~/onem2m-rehearsal/rehearsal.json
+python tests/integration/experiment.py run --kind live --url http://127.0.0.1:1880 \
+  --confirm-target http://127.0.0.1:1880 --dataset ~/onem2m-rehearsal/rehearsal.json \
+  --setup runtime/c/setup.json --slots 1-2
+```
+
+Build and analyse it with the commands of the next section and the paths of this dataset. Both trials should be reported as `complete`.
+
+The fill covers telemetry only. The other histories still grow during the 40 trials: each slot adds one command, one ACK and three state records. Commands and ACKs reach about 40, and state reaches its limit of 100 around slot 34. They are read only a few times per trial. Their effect on the timings was not measured; state this in the report.
+
+### Run, build and analyse
+
+```bash
+export OM2M_JAVA=/usr/lib/jvm/java-8-openjdk/bin/java
+mkdir -p runtime/c
+python tests/integration/experiment.py plan --kind live --experiment-id formal-2026-12-28 \
+  --dataset runtime/c/formal.json
+python tests/integration/experiment.py run --kind live --url http://127.0.0.1:1880 \
+  --confirm-target http://127.0.0.1:1880 --dataset runtime/c/formal.json \
+  --setup runtime/c/setup.json --slots 1-40
+
+python tests/integration/build_evidence.py --dataset runtime/c/formal.json --out-dir runtime/c/evidence
+python tests/integration/analysis.py --dataset runtime/c/formal.json \
+  --device runtime/c/evidence/device.jsonl --controller runtime/c/evidence/controller.jsonl \
+  --evidence runtime/c/evidence/evidence.json --out-dir runtime/c/report
+```
+
+`run` creates a `TEST_TOKEN` for the session if none is set, and never reads the CSE identities. If Node-RED needs another start command, pass it with `--controller-cmd`; use a command that runs Node-RED directly, not a wrapper script that leaves it running.
+
+`preflight` and `trial` do the same for one `--slot` on a deployment that you started yourself. They need `TEST_MODE=true`, the `TEST_TOKEN` of that deployment, `TELEMETRY_ACQUISITION_MODE`, and a setup file that also contains `condition`, `mode_and_subscriptions`, `software_revision` and `config_revision`.
+
+### When something fails
+
+| Situation | What to do |
+|---|---|
+| A slot fails before admission (listed in `setup_failures`) | Fix the cause and run the same slot again. |
+| `run` stops after a trial with a recorded problem | The trial stays in the dataset and counts. Fix the cause and continue with the next slot. |
+| The failover itself fails or is late | This is a result, not an error. `run` continues. |
+| `run` ends after admission and reports that the services were not stopped | This happens after Ctrl+C, an error or a full disk, inside the 60-second window or in the seconds after it while the records are collected. Follow [the recovery steps](#recover-an-interrupted-slot). |
+| The runner was killed, or its terminal was closed | The services keep running. If the last trial in the dataset has no `raw_records`, follow the same recovery steps. Otherwise only run `nf.py stop`. |
+| The services or the host went down after admission | Do not restart the services. Run the same `finish` command. It copies the raw logs that exist and exits with status 1, listing what is missing. HTTP counts and clocks stay unattested, and without the Controller's event history the outcome stays unresolved. |
+| `check` reports a leftover process | Stop it only if it belongs to this experiment, then check again. |
+
+#### Recover an interrupted slot
+
+1. Leave the services running. They are needed to read the event history, complete the HTTP count and attest the clocks.
+2. Wait until the 60-second window is over. `finish` refuses to run earlier and changes nothing; if it refuses, do not stop the services, but wait and run it again. Do not wait much longer: OM2M rotates its log.
+3. Run `finish`. `run` prints this command with its own paths:
+
+   ```bash
+   python tests/integration/experiment.py finish --kind live --url http://127.0.0.1:1880 \
+     --dataset runtime/c/formal.json --slot N
+   ```
+
+   If it is interrupted or fails, for example on a full disk, fix the cause and run it again.
+4. Run `python scripts/nf.py stop`, wait until `experiment.py check` passes, and continue with slot N+1. Slot N stays used.
+
+One Ctrl+C is enough. Repeated ones are ignored while the runner saves the dataset. If the records were already saved when Ctrl+C arrived, `run` stops the services itself and `finish` is not needed. A trial interrupted inside its window has an incomplete HTTP count and unattested clocks, because the runner stopped observing; after the window, both can still be complete.
+
+Records are copied to `T03.partial-*` and renamed to `T03` when complete. A remaining `.partial-*` folder is an unfinished or unrecorded copy. `build_evidence.py` does not read it. Leave it in place, and treat it as confidential too.
+
+To continue, use `--slots` with the remaining range, for example `--slots 13-40`. Never delete or edit the dataset, its `.records` folder or `runtime/measurements`, and do not declare a new dataset to replace admitted trials. Do not change the revision or settings halfway: the runner refuses a deployment that differs from the first admitted trial. Do not prepare a new CSE copy either: the runner cannot detect one made from the same official build, and its history would be empty.
+
+### What is recorded
+
+Each admitted trial holds its mode, order, seed, commit, settings without secrets, OM2M bundle and SHA-256, the process ID and start time of each service before and after the window, and one wall-clock/monotonic sample per second. `<dataset>.records/T01/` and so on hold the exact bytes that each raw log gained since the previous trial, with SHA-256 values in the dataset. This also protects against OM2M's log rotation, which keeps only about 20 MB. They also include what `runtime/platform/device.log` and `controller.log` gained. **The `.records` folder contains OM2M's `log.out` and the service logs. Treat it as confidential and do not publish it.**
+
+`build_evidence.py` reads only the dataset and these copies. It refuses to write anything if a trial has a missing or different OM2M build. For other problems it leaves the value out where it cannot be trusted and gives the reason, which the report lists with the trial. This includes unreadable or invalid measurement lines, a missing or possibly truncated event history, and a commit or settings hash that changed between admission and the end of the window:
+
+- **HTTP counts.** Device and Controller requests come from their attempt logs. OM2M's requests come from the `Request to be send` lines of `log.out`, checked against its `Notifier` lines. Each notification takes the Run ID of the CREATE that caused it, and every request belongs to a window by its own start time. A count is complete only if all logs are intact and unmixed, the same processes ran before and after the window, and the attempt logs agree with the separate measurements: every `TELEMETRY_SENT` pairs with one request within 500 ms, and every telemetry CREATE has a notification in Notification mode unless the Device reports that it was not published.
+- **Lost records.** The Device and Controller keep running when they cannot write a record, and only their service log says so. A reported attempt failure leaves that sender's count empty; a reported measurement failure is listed with the trial. The count is also left empty if the service log is missing, unreadable or was not the output of the service (services started without `nf.py start`). Failure lines carry no time, so one from the startup of a slot counts as well.
+- **What cannot be detected.** If a failure is not logged either (for example, the disk is full for the service log too), a lost request is found only if it is a telemetry or command CREATE with a measurement, or a telemetry notification. A lost polling or authoritative retrieval, health check, ACK, state or audit request, and a lost measurement without a partner, would not be seen. A notification lost from `log.out` is checked for telemetry only.
+- **Clocks.** `clock.device`, `clock.controller` and `clock.cross_process` are attested only if the samples cover the window, the wall clock did not move against the monotonic clock, no sample is uncertain by more than 1 ms, and all three services were found on this host before and after the window. A recorded step sets them to false; a missing check leaves them out. Two samples show a step only if they differ by more than 1 ms plus their own two errors, so one noisy sample does not widen the tolerance for the others. The 1 ms limit on a sample's error is the timestamp resolution and the smallest step looked for; the error is normally 1 µs.
+
+Not covered: requests by `nf.py` during startup are not logged by A's tools, so the setup traffic in the report is incomplete. A Dashboard request leaves no record; its absence rests on the operator's statement.
+
 ## Offline reports and figures
+
+For live trials, use the inputs written by `build_evidence.py` as shown above. The general form is:
 
 ```bash
 python tests/integration/analysis.py --dataset runtime/c/dataset.json \
