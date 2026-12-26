@@ -64,7 +64,7 @@ python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m devic
 ```
 
 出現 `ready: run_id=…` 即表示已啟動。
-順序為 CSE → 資源樹 → callback ready → 訂閱 → Controller start → 兩邊 run ready。任何一步失敗都不會啟動控制。送出 start 之後，無論是健康檢查失敗、服務異常結束、Ctrl+C、SIGTERM 或關閉終端機，都會先暫停 Controller 與 Device 才停止程序；只有 `kill -9` 例外。B 的服務若已自行啟動，可省略兩個 `--*-cmd`；CSE 已在執行則省略 `--cse-home`。
+順序為 CSE → 資源樹 → callback ready → 訂閱 → Controller start → 兩邊 run ready。任何一步失敗都不會啟動控制。送出 start 之後，無論是健康檢查失敗、服務異常結束、Ctrl+C、SIGTERM 或關閉終端機，都會先暫停 Controller 與 Device 才停止程序；只有 `kill -9` 例外。停止時會一併關閉 `--*-cmd` 所啟動的子程序，因此也可以指定包裝用的 shell script；在 Windows 上只會關閉直接啟動的程序，請直接指定服務本身。B 的服務若已自行啟動，可省略兩個 `--*-cmd`；CSE 已在執行則省略 `--cse-home`。
 
 | 命令 | 用途 |
 |---|---|

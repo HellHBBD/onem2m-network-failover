@@ -20,7 +20,7 @@
 
 未在此 build 驗證：其他故障情境、長時間執行、20 組配對實驗，以及 Windows、macOS、WSL 與 Java 8 以外的版本。Polling 模式在加入上限設定前的 commit `d846259` 以手動設定的相同上限執行一次，由故障至 SUCCESS，未在 `cae2081` 重跑。
 
-已知問題：以 wrapper script 啟動的 Controller 在 `start` 結束後可能繼續執行（A-11），尚未修正。
+A-11 的修正於 2026-12-25 在此 build 另行測試（Linux、OpenJDK 8、Python 3.13、Polling 模式）：以 shell script 包裝 B 的正式 Controller 啟動，`stop` 與 SIGTERM 後 Controller、Device、CSE 皆已結束，沒有殘留程序。修正前同樣的啟動方式會留下 Controller。
 
 ## 環境（自行編譯的 1.4.1）
 

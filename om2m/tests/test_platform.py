@@ -398,6 +398,12 @@ org.eclipse.om2m.adminRequestingEntity=admin\\:admin
 """
 
 
+def running(pid):
+    """Whether a process still runs; one that only waits to be reaped does not count."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip()[:1] not in ("", "Z")
+
+
 class CommandTests(Base):
     def command(self, folder, args, env, url=None):
         path = Path(folder) / "s.json"
@@ -501,6 +507,39 @@ class CommandTests(Base):
                     process.stderr.close()
                 self.assertEqual(self.log[-2:], PAUSES)
                 self.assertEqual(out.read_text(), "SIGTERM\n")
+
+    @unittest.skipIf(os.name == "nt", "process groups")
+    def test_services_behind_a_wrapper_script_are_stopped(self):
+        # (after the service line in the wrapper, service, expected outcome of start)
+        cases = (("wait", "", 0),
+                 ("exit 3", "", 1),  # the wrapper ends, the service does not
+                 ("wait", "signal.signal(signal.SIGTERM, signal.SIG_IGN)", 0))
+        for ending, body, code in cases:
+            with self.subTest(ending, body=body), tempfile.TemporaryDirectory() as folder:
+                self.shared["ready"] = False
+                pid_file = Path(folder) / "pid"
+                service = Path(folder) / "service.py"
+                service.write_text("import os, signal, sys, time\n"
+                                   + body + "\n"
+                                   "open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid()))\n"
+                                   "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+                                   "time.sleep(60)\n", encoding="utf-8")
+                wrapper = Path(folder) / "wrapper.sh"
+                wrapper.write_text(f'"{sys.executable}" "{service}" "{pid_file}" &\n'
+                                   f'while [ ! -e "{pid_file}" ]; do sleep 0.05; done\n'
+                                   f"{ending}\n", encoding="utf-8")
+                process = self.nf_popen(folder, "start", "--controller-cmd", f"sh {wrapper}")
+                deadline = time.monotonic() + 20
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                pid = int(pid_file.read_text())
+                if code == 0:
+                    while "press Ctrl+C" not in process.stdout.readline():
+                        self.assertIsNone(process.poll())
+                    process.terminate()
+                process.communicate(timeout=30)
+                self.assertEqual(process.returncode, code)
+                self.assertFalse(running(pid))
 
     def test_each_process_gets_only_its_own_secrets(self):
         with tempfile.TemporaryDirectory() as folder:
