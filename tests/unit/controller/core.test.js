@@ -2,7 +2,7 @@
 // Controller core with an in-memory CSE and a scripted Device: lifecycle, scenarios F01–F22.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { makeCore, publish, deviceExecutes, bad, healthy, settle, sample } = require('./harness');
+const { freezeQueries, makeCore, publish, deviceExecutes, bad, healthy, settle, sample } = require('./harness');
 
 async function started(opts) {
   const h = makeCore(opts);
@@ -382,6 +382,71 @@ test('deadline timer firing at exactly 5000 ms is rescheduled (B-06)', async () 
   assert.equal(status(h).control_status, 'PENDING');
   await h.time.advance(1, h.core);
   assert.equal(status(h).control_status, 'UNKNOWN');
+});
+
+for (const mode of ['notification', 'polling']) {
+  test(`a slow CSE query does not delay the 5 s timeout, ${mode} mode (B-16)`, async () => {
+    const h = await started({ mode });
+    for (let i = 1; i <= 4; i++) await publish(h, i, { a: bad() });
+    const { t2Mono } = h.core.run.reconciler;
+    const ackReads = () => h.cse.lists.filter((c) => c === 'acknowledgements').length;
+    const frozen = freezeQueries(h);
+    const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 5, h.time.now, { a: bad() }));
+    h.core.onTelemetryNotification(rec.resource_id, h.time.now);  // ignored in Polling: the next poll hangs
+    await h.time.advance(t2Mono + 5000 - h.time.mono);
+    assert.equal(status(h).control_status, 'PENDING');            // exactly 5 s is still on time
+    await h.time.advance(1);
+    assert.equal(status(h).control_status, 'UNKNOWN');
+    const at = (stage) => h.measurements.records.filter((m) => m.stage === stage).map((m) => m.timestamp_ms);
+    assert.deepEqual(at('CONTROL_TIMEOUT'), [at('COMMAND_SENT')[0] + 5001]);
+    assert.equal(frozen.waiting.length, 1);                       // reconciliation still waits its turn
+    frozen.release();
+    await settle(h.core);
+    assert.equal(ackReads(), 1);
+    await h.time.advance(30000, h.core);
+    assert.equal(ackReads(), 3);
+  });
+}
+
+test('evidence already on its way at the deadline is late and ends reconciliation (B-16)', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  const { t2Mono } = h.core.run.reconciler;
+  await deviceExecutes(h, { notify: false });
+  const frozen = freezeQueries(h);
+  h.core.onAckNotification(h.cse.c.acknowledgements[0].resource_id);
+  await h.time.advance(t2Mono + 5001 - h.time.mono);
+  assert.equal(status(h).control_status, 'UNKNOWN');
+  frozen.release();
+  await settle(h.core);
+  assert.equal(status(h).control_status, 'SUCCESS');
+  assert.deepEqual(stages(h).filter((s) => s.startsWith('CONTROL_')), ['CONTROL_TIMEOUT', 'CONTROL_CONFIRMED']);
+  await h.time.advance(5000, h.core);
+  assert.equal(h.cse.lists.filter((c) => c === 'acknowledgements').length, 1);
+});
+
+test('the deadline of an old run does not touch the new one (B-16, F13)', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  const oldGeneration = h.core.generation;
+  await h.core.testReset();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad() });
+  h.time.mono = h.core.run.reconciler.t2Mono + 6000;
+  h.core._onDeadline(oldGeneration);
+  assert.equal(status(h).control_status, 'PENDING');
+  h.core._onDeadline(h.core.generation);
+  assert.equal(status(h).control_status, 'UNKNOWN');
+});
+
+test('a slow CSE query does not delay freshness expiry (B-16)', async () => {
+  const h = await started();
+  for (let i = 1; i <= 3; i++) await publish(h, i, { a: bad(), b: bad() });
+  assert.equal(status(h).control_status, 'BLOCKED');
+  freezeQueries(h);
+  const rec = await h.cse.createCin('telemetry', sample(h.core.runId, 4, h.time.now, { a: bad(), b: bad() }));
+  h.core.onTelemetryNotification(rec.resource_id, h.time.now);
+  await h.time.advance(4000);
+  assert.equal(status(h).control_status, 'IDLE');
 });
 
 test('data that expires during the peer check sends no command (B-07)', async () => {

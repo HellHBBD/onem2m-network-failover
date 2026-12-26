@@ -183,4 +183,18 @@ async function deviceExecutes(h, { success = true, ack = true, notify = true, de
   return cmd;
 }
 
-module.exports = { makeCore, sample, publish, deviceExecutes, healthy, bad, settle, T0, SETTINGS, FakeTime };
+/** Make CSE queries hang, like a frozen CSE. While frozen, call time.advance(ms) without the core. */
+function freezeQueries(h) {
+  const orig = h.cse.listCins.bind(h.cse);
+  const waiting = [];
+  h.cse.listCins = (...args) => new Promise((resolve) => { waiting.push(() => resolve(orig(...args))); });
+  return {
+    waiting,
+    release() {
+      h.cse.listCins = orig;
+      waiting.splice(0).forEach((answer) => answer());
+    },
+  };
+}
+
+module.exports = { freezeQueries, makeCore, sample, publish, deviceExecutes, healthy, bad, settle, T0, SETTINGS, FakeTime };
