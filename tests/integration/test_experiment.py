@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,7 +14,9 @@ from unittest.mock import Mock, patch
 from acceptance import run_checks
 from analysis_evidence import http_counts
 from api_client import APIError, Client, FramedConnection
+import deployment
 from deployment import DeploymentError, OFFICIAL_CORE_SHA256, mark
+import experiment
 from experiment import Recorder, execute, finish, load_dataset, one_slot, plan, problems, slot_range, write_json
 from mock_api import Handler, MockAPI, MockServer
 from test_acceptance_transport import TOKEN, running
@@ -462,8 +465,316 @@ class LiveRunnerTest(unittest.TestCase):
         self.assertEqual(trial['runner_state'], 'INTERRUPTED_OR_IN_PROGRESS')
         self.assertIn('controller_events', trial)
         self.assertIn('raw_records', load_dataset(self.args)['trials'][0])
-        with self.assertRaisesRegex(APIError, 'only if its records were not captured'):
+        with self.assertRaisesRegex(APIError, 'already saved'):
             finish(self.args, self.client)
+
+    # Interruptions --------------------------------------------------------------------
+
+    def interrupt(self, target, *, when='before', nth=1, error=None):
+        """Patch a function to press Ctrl+C (or fail) before or after its nth call."""
+        module, name = target
+        original, calls = getattr(module, name), 0
+
+        def wrapped(*args, **kw):
+            nonlocal calls
+            calls += 1
+            if calls == nth and when == 'before':
+                self.press(error)
+            result = original(*args, **kw)
+            if calls == nth and when == 'after':
+                self.press(error)
+            return result
+        return patch.object(module, name, wrapped)
+
+    @staticmethod
+    def press(error=None):
+        if error:
+            raise error
+        signal.raise_signal(signal.SIGINT)
+
+    def run_deployment(self, slot=1):
+        """run_slot() with a stand-in for nf.py start; returns the process it started."""
+        self.args.slot = slot
+        self.args.action = 'run'
+        self.args.url = 'http://127.0.0.1:1880'
+        self.args.setup = self.setup_file
+        self.args.controller_cmd = 'none'
+        if not self.args.dataset.exists():
+            write_json(self.args.dataset, self.dataset, create=True)
+        started = []
+        script = ("import signal, sys, time; signal.signal(signal.SIGINT, lambda *_: sys.exit(0)); "
+                  "print('\\nready: run_id=x', flush=True); time.sleep(60)")
+
+        class Start(subprocess.Popen):
+            def __init__(self, command, **kw):
+                super().__init__([sys.executable, '-c', script], **kw)
+                started.append(self)
+
+        def cleanup():
+            for process in started:
+                process.kill()
+                process.wait()
+        self.addCleanup(cleanup)
+        condition = self.dataset['schedule'][slot - 1]['condition']
+        self.mode.return_value = condition
+        run_id = f'run-{slot}'
+        ready = {'run_id': run_id, 'control_status': 'IDLE', 'active_path': 'A',
+                 'pending_command_id': None, 'last_command_id': None}
+        self.client.status.side_effect = [{'run_id': 'initial'}, *[ready] * 9]
+        self.client.reset.return_value = run_id
+
+        def inject(*_):
+            with self.log.open('a') as log:
+                log.write(f'during {slot}\n')
+            return {'run_id': run_id}
+        self.client.inject.side_effect = inject
+        self.client.call.side_effect = lambda *_, **__: {'run_id': run_id, 'items': []}
+
+        def short(*args, **kw):
+            return execute(*args, **kw, sleep=self.sleep, window_ms=50)
+
+        original = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with patch('experiment.execute', side_effect=short), \
+                    patch('experiment.subprocess.Popen', Start), \
+                    patch('experiment.slot_setup', return_value=self.setup_file), \
+                    patch('experiment.deployment.check_stopped', return_value=self.facts), \
+                    patch('experiment.readiness_metadata', return_value=self.attestation), \
+                    experiment.interrupts.installed():
+                experiment.run_slot(self.args, self.client)
+                experiment.interrupts.release()
+        finally:
+            signal.signal(signal.SIGINT, original)
+            self.process = started[0] if started else None
+
+    @staticmethod
+    def sleep(seconds):
+        time.sleep(min(seconds, 0.06))
+
+    def recover_and_continue(self, *, records='during 1\n'):
+        """finish once, without manual edits, then run the next slot."""
+        saved = json.loads(self.args.dataset.read_text())  # never truncated
+        self.assertEqual(len(saved['trials']), 1)
+        time.sleep(0.06)
+        with patch('experiment.SETTLE_S', 0):
+            trial = finish(self.args, self.client)
+        self.assertEqual(problems(trial), [])
+        folder = self.home / 'live.records'
+        self.assertEqual((folder / 'T01' / 'log.out').read_text(), records)
+        self.run_deployment(slot=2)
+        self.assertEqual((folder / 'T02' / 'log.out').read_text(), 'during 2\n')
+        self.assertEqual(self.process.poll(), 0)
+        self.assertEqual(len(json.loads(self.args.dataset.read_text())['trials']), 2)
+        return trial
+
+    def assert_kept(self):
+        self.assertIsNone(self.process.poll(), 'the services must keep running')
+        self.assertFalse(json.loads(self.args.dataset.read_text())['trials'][0].get('raw_records'))
+
+    def test_interruption_at_each_step_is_recoverable(self):
+        module = deployment
+        after_window = (experiment, 'read_outcome')
+        cases = {
+            'end of the window': (after_window, {}),
+            'after the event history': (after_window, {'when': 'after'}),
+            'before the copy': ((module, 'capture'), {}),
+            'during the copy': ((module, 'read_since'), {'when': 'after', 'nth': 2}),
+            'before the rename': ((os, 'rename'), {}),
+            'after the rename': ((os, 'rename'), {'when': 'after'}),
+            'after the capture': ((module, 'capture'), {'when': 'after'}),
+        }
+        for name, (target, how) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                with self.interrupt(target, **how), self.assertRaises(KeyboardInterrupt):
+                    self.run_deployment()
+                self.assert_kept()
+                trial = self.recover_and_continue()
+                self.assertEqual(trial['runner_state'], 'OBSERVATION_WINDOW_ENDED')
+                self.assertGreaterEqual(trial['clock_samples'][-1][0], trial['window_end_ms'])
+                self.assertEqual(trial['deployment_after']['processes'], self.facts['processes'])
+
+    def test_failed_copy_or_save_keeps_the_services(self):
+        full = OSError(28, 'No space left on device')
+        for name, target, nth in (('copy', (os, 'fdopen'), 1), ('directory', (deployment, 'mkdtemp'), 1)):
+            with self.subTest(case=name):
+                self.setUp()
+                with self.interrupt(target, nth=nth, error=full), self.assertRaises(OSError):
+                    self.run_deployment()
+                self.assert_kept()
+                self.recover_and_continue()
+        with self.subTest(case='dataset'):
+            self.setUp()
+            original = write_json
+
+            def failing(path, data, **kw):
+                if data['trials'] and 'raw_records' in data['trials'][-1]:
+                    raise full
+                return original(path, data, **kw)
+            with patch('experiment.write_json', failing), self.assertRaises(OSError):
+                self.run_deployment()
+            self.assert_kept()
+            self.recover_and_continue()
+            aside, = (self.home / 'live.records').glob('T01.partial-*')
+            self.assertEqual((aside / 'log.out').read_text(), 'during 1\n')
+
+    def test_folder_left_by_a_killed_runner(self):
+        for content in (None, 'par'):  # C-1: an empty or incomplete T01 that the dataset does not know
+            with self.subTest(content=content):
+                self.setUp()
+                with self.interrupt((experiment, 'collect')), self.assertRaises(KeyboardInterrupt):
+                    self.run_deployment()
+                folder = self.home / 'live.records' / 'T01'
+                folder.mkdir()
+                if content:
+                    (folder / 'log.out').write_text(content)
+                self.recover_and_continue()
+                aside, = folder.parent.glob('T01.partial-*')
+                self.assertEqual([file.read_text() for file in aside.iterdir()], [content] if content else [])
+
+    def test_interruption_while_the_dataset_is_saved(self):
+        # Saves that contain the trial: admission, injection, before the capture, records, session.
+        for when in ('before', 'after'):
+            for nth in (1, 2, 3, 4, 5):
+                for step in ('fsync', 'replace'):
+                    with self.subTest(when=when, save=nth, step=step):
+                        self.setUp()
+                        original, saves = write_json, 0
+
+                        def saving(path, data, **kw):
+                            nonlocal saves
+                            saves += bool(data['trials'])
+                            if saves != nth or pressed:
+                                return original(path, data, **kw)
+                            pressed.append(True)
+                            with self.interrupt((os, step), when=when):
+                                return original(path, data, **kw)
+                        pressed = []
+                        with patch('experiment.write_json', saving), self.assertRaises(KeyboardInterrupt):
+                            self.run_deployment()
+                        trial, = json.loads(self.args.dataset.read_text())['trials']
+                        self.assertTrue(trial['clock_samples'])
+                        if 'raw_records' in trial:
+                            self.assertEqual(self.process.poll(), 0, 'nothing may keep running')
+                            self.run_deployment(slot=2)
+                        else:
+                            self.assert_kept()
+                            time.sleep(0.06)
+                            self.recover_and_continue(records='' if nth == 1 else 'during 1\n')
+
+    def test_mark_and_records_are_saved_together(self):
+        # Ctrl+C between the two assignments used to save the new mark alone; finish then lost the records.
+        class Watched(dict):
+            def __setitem__(inner, key, value):
+                super().__setitem__(key, value)
+                if key == 'raw_log_mark':
+                    self.press()
+        self.dataset = Watched(self.dataset)
+        write_json(self.args.dataset, self.dataset, create=True)
+        with patch('experiment.load_dataset', return_value=self.dataset), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        saved = json.loads(self.args.dataset.read_text())
+        self.assertEqual(saved['trials'][0]['raw_records']['logs']['cse']['bytes'], len('during 1\n'))
+        self.assertEqual(saved['raw_log_mark'], mark(self.paths))
+
+    def test_observations_are_saved_before_the_capture(self):
+        # A killed runner saves nothing more, so the dataset must already hold what finish cannot recreate.
+        seen = []
+
+        def killed(*_):
+            seen.append(json.loads(self.args.dataset.read_text())['trials'][0])
+            raise KeyboardInterrupt
+        with patch('experiment.collect', killed), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        trial, = seen
+        self.assertEqual(trial['runner_state'], 'OBSERVATION_WINDOW_ENDED')
+        self.assertIn('controller_events', trial)
+        self.assertTrue(trial['clock_samples'])
+
+    def test_repeated_ctrl_c(self):
+        original = experiment.save_trial
+
+        def again(*args):
+            self.press()
+            original(*args)
+            self.press()
+        with self.interrupt((experiment, 'collect')), patch('experiment.save_trial', again), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        self.assert_kept()
+        self.recover_and_continue()
+
+    def test_ctrl_c_while_the_deployment_stops(self):
+        with self.interrupt((experiment, 'unrecorded')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        self.assertEqual(self.process.poll(), 0)
+        saved = json.loads(self.args.dataset.read_text())
+        self.assertIn('raw_records', saved['trials'][0])
+        self.assertEqual(len(saved['sessions']), 1)
+
+    def test_ctrl_c_before_admission_stops_the_services(self):
+        with self.interrupt((experiment, 'one_slot')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        self.assertEqual(self.process.wait(5), 0)
+        self.assertEqual(json.loads(self.args.dataset.read_text())['trials'], [])
+        self.run_deployment()
+
+    def test_interrupted_finish_can_be_repeated(self):
+        with self.interrupt((experiment, 'collect')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        time.sleep(0.06)
+        for target, when in (((deployment, 'read_since'), 'after'), ((os, 'rename'), 'after'),
+                             ((experiment, 'write_json'), 'before')):
+            with self.interrupt(target, when=when, error=KeyboardInterrupt()), patch('experiment.SETTLE_S', 0), \
+                    self.assertRaises(KeyboardInterrupt):
+                finish(self.args, self.client)
+        self.recover_and_continue()
+
+    def test_finish_waits_for_the_last_records(self):
+        with self.interrupt((experiment, 'read_outcome')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        saved = json.loads(self.args.dataset.read_text())
+        saved['trials'][0]['window_end_ms'] = experiment.now_ms() + 100
+        write_json(self.args.dataset, saved)
+        with self.assertRaisesRegex(APIError, 'has not ended'):
+            finish(self.args, self.client)
+        time.sleep(0.11)
+        with patch('experiment.SETTLE_S', 0.3):
+            trial = finish(self.args, self.client)
+        self.assertGreaterEqual(trial['raw_records']['captured_at_ms'], trial['window_end_ms'] + 299)
+
+    def test_finish_after_the_services_are_gone(self):
+        with self.interrupt((experiment, 'read_outcome')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        time.sleep(0.06)
+        samples = json.loads(self.args.dataset.read_text())['trials'][0]['clock_samples']
+        self.inspect.side_effect = DeploymentError('cse: no service listens on port 8080')
+        self.client.status.side_effect = APIError('connection refused')
+        self.client.call.side_effect = APIError('connection refused')
+        self.paths['runs'].unlink()
+        with patch('experiment.SETTLE_S', 0):
+            trial = finish(self.args, self.client)
+        self.assertEqual(trial['clock_samples'], samples)
+        self.assertNotIn('controller_events', trial)
+        self.assertRegex('; '.join(problems(trial)), 'refused.*no service listens.*raw log runs: missing')
+        self.assertEqual((self.home / 'live.records' / 'T01' / 'log.out').read_text(), 'during 1\n')
+        self.inspect.side_effect = lambda: (self.facts, self.home)
+        self.paths['runs'].touch()
+        self.run_deployment(slot=2)
+
+    def test_finish_reads_the_running_copy_and_drops_old_errors(self):
+        with self.interrupt((experiment, 'collect')), self.assertRaises(KeyboardInterrupt):
+            self.run_deployment()
+        saved = json.loads(self.args.dataset.read_text())
+        saved['trials'][0].pop('controller_events')
+        saved['trials'][0]['controller_events_error'] = 'timeout'
+        write_json(self.args.dataset, saved)
+        self.args.cse_home = self.home / 'another'
+        time.sleep(0.06)
+        with patch('experiment.SETTLE_S', 0), \
+                patch('experiment.deployment.raw_paths', return_value=self.paths) as raw_paths:
+            self.assertEqual(problems(finish(self.args, self.client)), [])
+        raw_paths.assert_called_once_with(self.home)
 
     def test_slot_range(self):
         self.assertEqual(list(slot_range('3')), [3])

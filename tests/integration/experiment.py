@@ -36,6 +36,45 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
+class Interrupts:
+    """Ctrl+C stops the work once; repeated ones cannot stop the saving and cleanup that follow."""
+
+    def __init__(self):
+        self.held = self.pending = self.raised = False
+
+    def handle(self, *_):
+        if self.raised or self.pending:
+            os.write(2, b'Already stopping; please wait.\n')
+        elif self.held:
+            self.pending = True
+        else:
+            self.raised = True
+            raise KeyboardInterrupt
+
+    def hold(self):
+        self.held = True
+
+    def release(self):
+        self.held = False
+        if self.pending:
+            self.pending, self.raised = False, True
+            raise KeyboardInterrupt
+
+    @contextmanager
+    def installed(self):
+        self.__init__()
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is signal.default_int_handler:  # keep an inherited "ignore"
+            signal.signal(signal.SIGINT, self.handle)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+
+interrupts = Interrupts()
+
+
 def plan(experiment_id, kind, *, rehearsal=False):
     slots = []
     for pair in range(1, 21):
@@ -64,11 +103,7 @@ def write_json(path, data, *, create=False):
             os.link(temporary, path)
         else:
             os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        deployment.sync_directory(path.parent)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
@@ -122,8 +157,11 @@ def collect(dataset, path, trial, paths):
     captured = now_ms()
     records, ends = deployment.capture(paths, [dataset['raw_log_mark'], trial['raw_log_start']],
                                        records_folder(path) / trial['trial_id'])
+    # Together: the new mark without the records would make finish skip this trial's records.
+    interrupts.hold()
     dataset['raw_log_mark'] = ends
     trial['raw_records'] = {'captured_at_ms': captured, 'logs': records}
+    interrupts.release()
 
 
 def readiness_metadata(kind, condition, path):
@@ -145,6 +183,8 @@ def readiness_metadata(kind, condition, path):
 def read_outcome(client, trial):
     """Post-window reads, kept apart from the measured window."""
     run_id = trial['run_id']
+    for key in ('diagnostic_error', 'controller_events_error'):
+        trial.pop(key, None)  # of an earlier, interrupted read
     # Diagnostic only; acceptance is determined by measurement and correlated Controller evidence.
     try:
         status = client.status()
@@ -245,21 +285,27 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
             trial['injection_dispatch'] = 'UNCERTAIN' if exc.uncertain else 'NOT_SENT'
         checkpoint()
         sleep(max(0, deadline - time.monotonic()))
-        # Silence during the measured window.
+        # Silence during the measured window. The runner sends no trial request after it, so an
+        # interruption from here on does not make its part of the HTTP count incomplete.
+        trial['runner_state'] = 'OBSERVATION_WINDOW_ENDED'
         read_outcome(client, trial)
         if recorder:
             sleep(SETTLE_S)
+            save_trial(dataset, path, trial, recorder)  # finish cannot recreate the clock samples
             collect(dataset, path, trial, recorder.paths)
-        trial['runner_state'] = 'OBSERVATION_WINDOW_ENDED'
     finally:
         client.on_send = None
         client.on_sent = None
-        if recorder:
-            trial['clock_samples'] = [[row[key] for key in ('at_ms', 'offset_us', 'error_us')]
-                                      for row in recorder.clock.samples]
-        trial['recorded_at_ms'] = now_ms()
-        checkpoint()
+        save_trial(dataset, path, trial, recorder)
     return trial
+
+
+def save_trial(dataset, path, trial, recorder):
+    if recorder:
+        trial['clock_samples'] = [[row[key] for key in ('at_ms', 'offset_us', 'error_us')]
+                                  for row in recorder.clock.samples]
+    trial['recorded_at_ms'] = now_ms()
+    write_json(path, dataset)
 
 
 def load_dataset(args):
@@ -314,8 +360,15 @@ def one_slot(args, client, dataset, setup_path):
         raise APIError('Trial requires --confirm-target, TEST_MODE=true and TEST_TOKEN')
     if recorder is None:
         return execute(client, dataset, args.dataset, slot, setup, args.observe)
-    with recorder.clock:
-        return execute(client, dataset, args.dataset, slot, setup, args.observe, recorder=recorder)
+    admitted = len(dataset['trials'])
+    try:
+        with recorder.clock:
+            return execute(client, dataset, args.dataset, slot, setup, args.observe, recorder=recorder)
+    except BaseException:
+        # The interruption may have hit the last save, and the clock has one more sample now.
+        if len(dataset['trials']) > admitted:
+            save_trial(dataset, args.dataset, dataset['trials'][-1], recorder)
+        raise
 
 
 def problems(trial):
@@ -339,6 +392,20 @@ def slot_setup(args, condition, facts):
     return target
 
 
+def unrecorded(path):
+    """Whether the saved dataset still lacks the records of its last admitted trial."""
+    try:
+        trials = json.loads(path.read_text(encoding='utf-8'))['trials']
+    except (OSError, ValueError):
+        return True  # unknown, so stop nothing
+    return bool(trials) and 'raw_records' not in trials[-1]
+
+
+def finish_command(args):
+    return shlex.join([sys.executable, 'tests/integration/experiment.py', 'finish', '--kind', 'live', '--url', args.url,
+                       '--dataset', str(args.dataset), '--slot', str(args.slot), '--cse-home', str(args.cse_home)])
+
+
 def run_slot(args, client):
     """Start a fresh deployment in the slot's mode, run its trial, and stop the deployment."""
     begun = now_ms()
@@ -351,8 +418,8 @@ def run_slot(args, client):
     setup = slot_setup(args, slot['condition'], facts)
     log = folder / f'start-{args.slot:02}-{begun}.log'
     python = shlex.quote(sys.executable)
-    keep = False
     trial = ready = None
+    interrupts.hold()  # until the try block below can stop what is started here
     with open(log, 'xb') as output:
         # Its own session: Ctrl+C here must not stop the services inside an admitted window.
         process = subprocess.Popen(
@@ -361,6 +428,7 @@ def run_slot(args, client):
             cwd=deployment.ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
             start_new_session=True)
     try:
+        interrupts.release()
         deadline = time.monotonic() + START_TIMEOUT_S
         while b'\nready: run_id=' not in log.read_bytes():
             if process.poll() is not None or time.monotonic() > deadline:
@@ -372,14 +440,15 @@ def run_slot(args, client):
             time.sleep(0.2)
         ready = now_ms()
         trial = one_slot(args, client, dataset, setup)
-    except KeyboardInterrupt:
-        keep = bool(dataset['trials']) and now_ms() < dataset['trials'][-1]['window_end_ms']
-        if keep:
-            print('The services keep running because an admitted window is open. After it ends, run '
-                  'finish and then nf.py stop.', file=sys.stderr)
-        raise
+        interrupts.hold()  # the caller releases it, once the deployment is stopped
     finally:
-        if not keep:
+        interrupts.hold()
+        if unrecorded(args.dataset):
+            # Whatever ended the trial: its records are complete only while the services still run.
+            print(f'The services were not stopped, because the records of slot {args.slot} are not saved yet. '
+                  f'When its 60-second window is over, run:\n  {finish_command(args)}\n'
+                  'and then: python scripts/nf.py stop', file=sys.stderr)
+        else:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
             try:
@@ -397,14 +466,25 @@ def run_slot(args, client):
 def finish(args, client):
     """Collect what an interrupted admitted trial left behind. Its slot stays used."""
     dataset = load_dataset(args)
-    if args.slot != len(dataset['trials']) or 'raw_records' in dataset['trials'][-1]:
-        raise APIError('finish applies only to the last admitted trial, and only if its records were not captured')
+    if args.slot != len(dataset['trials']):
+        raise APIError('finish applies only to the last admitted trial')
+    if 'raw_records' in dataset['trials'][-1]:
+        raise APIError('The records of this trial are already saved. If its services still run, stop them with '
+                       'nf.py stop, then continue with the next slot')
     trial = dataset['trials'][-1]
-    if now_ms() < trial['window_end_ms'] + 1000 * SETTLE_S:
+    if now_ms() < trial['window_end_ms']:
         raise APIError('The admitted window has not ended; leave the deployment untouched and try again later')
+    time.sleep(max(0, trial['window_end_ms'] / 1000 + SETTLE_S - time.time()))
     if 'controller_events' not in trial:
         read_outcome(client, trial)
-    collect(dataset, args.dataset, trial, deployment.raw_paths(args.cse_home.resolve()))
+    home = args.cse_home.resolve()
+    try:
+        facts, running = deployment.inspect()
+        if facts['processes'] == trial['deployment']['processes']:
+            home = running  # still the deployment of this trial, whatever --cse-home says
+    except DeploymentError:
+        pass  # collect records the reason
+    collect(dataset, args.dataset, trial, deployment.raw_paths(home))
     write_json(args.dataset, dataset)
     return trial
 
@@ -463,7 +543,7 @@ def main():
         client = client_from(args)
         if args.action in ('run', 'finish') and args.kind != 'live':
             raise APIError(f'{args.action} is for live deployments only')
-        with dataset_lock(args.dataset), target_lock(client):
+        with dataset_lock(args.dataset), target_lock(client), interrupts.installed():
             if args.action == 'run':
                 if args.setup is None or not client.authorized:
                     raise APIError('run requires --setup and --confirm-target')
@@ -476,9 +556,11 @@ def main():
                     if found:
                         parser.exit(1, 'Stopped: the trial stays in the dataset. Fix the cause, then continue '
                                        'with the next slot.\n')
+                    interrupts.release()  # a Ctrl+C while the slot was being stopped takes effect here
                 return 0
             if args.action == 'finish':
                 trial = finish(args, client)
+                print('The records are saved. Next: python scripts/nf.py stop, then the next slot.', file=sys.stderr)
             else:
                 trial = one_slot(args, client, load_dataset(args), args.setup)
                 if trial is None:

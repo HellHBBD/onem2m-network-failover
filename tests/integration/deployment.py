@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+from tempfile import mkdtemp
 import threading
 import time
 from urllib.parse import urlsplit
@@ -291,13 +292,30 @@ def read_since(path, start):
         raise DeploymentError('missing, or replaced since the last mark') from None
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def capture(paths, starts, folder):
     """Copy the bytes each log gained into a new folder, unchanged, with their SHA-256.
+
+    The copy is made in <name>.partial-* and renamed when complete, so an interruption never
+    leaves an incomplete <name>. An existing <name> is a capture that the dataset never recorded
+    (callers refuse recorded trials); it is kept as another <name>.partial-*. Nothing reads those.
 
     ``starts`` lists marks to try in order: the end of the previous capture, so that startup
     traffic is included, then the start of this trial. Also returns the marks for the next one.
     """
-    folder.mkdir(parents=True, mode=0o700)  # log.out is confidential; never reuse a folder
+    folder.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    # mkdtemp creates private folders, which the confidential log.out needs.
+    unfinished = lambda: Path(mkdtemp(prefix=f'{folder.name}.partial-', dir=folder.parent))
+    if folder.exists():
+        os.rename(folder, unfinished())  # replaces only the empty folder just created
+    partial = unfinished()
     result, ends = {}, mark(paths)
     for name, path in paths.items():
         error = None
@@ -307,7 +325,7 @@ def capture(paths, starts, folder):
             except (OSError, DeploymentError) as exc:
                 error = str(exc) if isinstance(exc, DeploymentError) else type(exc).__name__
                 continue
-            with os.fdopen(os.open(folder / RAW_LOGS[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
+            with os.fdopen(os.open(partial / RAW_LOGS[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
                 out.write(data)
                 out.flush()
                 os.fsync(out.fileno())
@@ -317,6 +335,9 @@ def capture(paths, starts, folder):
             break
         else:
             result[name] = {'error': error}
+    sync_directory(partial)
+    os.rename(partial, folder)
+    sync_directory(folder.parent)
     return result, ends
 
 

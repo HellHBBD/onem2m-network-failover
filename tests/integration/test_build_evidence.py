@@ -303,6 +303,16 @@ class BuildTest(Fixture):
         self.assertEqual(trials[0]['outcome'], 'other_unresolved')
         self.assert_missing(trials, 'device', 'not captured', 'missing')
 
+    def test_partial_captures_are_not_read(self):
+        clean = self.result()
+        for name in ('T01.partial-a', 'T02.partial-b'):
+            folder = self.path.with_name('live.records') / name
+            folder.mkdir()
+            for file in FILES.values():
+                (folder / file).write_text('{"run_id": "foreign"}\ntruncat')
+        (self.path.with_name('built')).rename(self.path.with_name('built-clean'))
+        self.assertEqual(self.result(write=False), clean)
+
     def test_private_text_is_refused(self):
         self.write()
         for text in ('/home/someone/x', 'CDevice-' + 'a' * 24):
@@ -370,8 +380,11 @@ class DeploymentTest(unittest.TestCase):
         rows, end = capture(paths, [start], self.home / 'T01')
         self.assertEqual((self.home / 'T01' / 'log.out').read_bytes(), b'one\ntwo\n')
         self.assertEqual((rows['cse']['sha256'], end), (digest(b'one\ntwo\n'), mark(paths)))
-        with self.assertRaises(FileExistsError):
-            capture(paths, [end], self.home / 'T01')
+        # A folder left by an unrecorded capture is kept under another name, never overwritten.
+        capture(paths, [end], self.home / 'T01')
+        aside, = self.home.glob('T01.partial-*')
+        self.assertEqual((aside / 'log.out').read_bytes(), b'one\ntwo\n')
+        self.assertEqual((self.home / 'T01' / 'log.out').read_bytes(), b'')
         # Truncated in place, then replaced: the older mark is unusable, the trial's own still works.
         log.write_bytes(b'')
         self.assertIn('truncated', capture(paths, [end], self.home / 'T02')[0]['cse']['error'])

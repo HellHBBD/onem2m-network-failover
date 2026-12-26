@@ -164,9 +164,28 @@ python tests/integration/analysis.py --dataset runtime/c/formal.json \
 | A slot fails before admission (listed in `setup_failures`) | Fix the cause and run the same slot again. |
 | `run` stops after a trial with a recorded problem | The trial stays in the dataset and counts. Fix the cause and continue with the next slot. |
 | The failover itself fails or is late | This is a result, not an error. `run` continues. |
-| `run` is interrupted inside an admitted window | Leave the services running until the 60 seconds are over. Run `experiment.py finish --kind live --url http://127.0.0.1:1880 --dataset runtime/c/formal.json --slot N`, then `nf.py stop`. Wait until `experiment.py check` passes, and continue with slot N+1. |
-| The services or the host went down inside a window | Run the same `finish` command. It still copies the raw logs. The outcome stays unresolved without the Controller's event history. |
+| `run` ends after admission and reports that the services were not stopped | This happens after Ctrl+C, an error or a full disk, inside the 60-second window or in the seconds after it while the records are collected. Follow [the recovery steps](#recover-an-interrupted-slot). |
+| The runner was killed, or its terminal was closed | The services keep running. If the last trial in the dataset has no `raw_records`, follow the same recovery steps. Otherwise only run `nf.py stop`. |
+| The services or the host went down after admission | Do not restart the services. Run the same `finish` command. It copies the raw logs that exist and exits with status 1, listing what is missing. HTTP counts and clocks stay unattested, and without the Controller's event history the outcome stays unresolved. |
 | `check` reports a leftover process | Stop it only if it belongs to this experiment, then check again. |
+
+#### Recover an interrupted slot
+
+1. Leave the services running. They are needed to read the event history, complete the HTTP count and attest the clocks.
+2. Wait until the 60-second window is over. `finish` refuses to run earlier and changes nothing; if it refuses, do not stop the services, but wait and run it again. Do not wait much longer: OM2M rotates its log.
+3. Run `finish`. `run` prints this command with its own paths:
+
+   ```bash
+   python tests/integration/experiment.py finish --kind live --url http://127.0.0.1:1880 \
+     --dataset runtime/c/formal.json --slot N
+   ```
+
+   If it is interrupted or fails, for example on a full disk, fix the cause and run it again.
+4. Run `python scripts/nf.py stop`, wait until `experiment.py check` passes, and continue with slot N+1. Slot N stays used.
+
+One Ctrl+C is enough. Repeated ones are ignored while the runner saves the dataset. If the records were already saved when Ctrl+C arrived, `run` stops the services itself and `finish` is not needed. A trial interrupted inside its window has an incomplete HTTP count and unattested clocks, because the runner stopped observing; after the window, both can still be complete.
+
+Records are copied to `T03.partial-*` and renamed to `T03` when complete. A remaining `.partial-*` folder is an unfinished or unrecorded copy. `build_evidence.py` does not read it. Leave it in place, and treat it as confidential too.
 
 To continue, use `--slots` with the remaining range, for example `--slots 13-40`. Never delete or edit the dataset, its `.records` folder or `runtime/measurements`, and do not declare a new dataset to replace admitted trials. Do not change the revision or settings halfway: the runner refuses a deployment that differs from the first admitted trial. Do not prepare a new CSE copy either: the runner cannot detect one made from the same official build, and its history would be empty.
 
