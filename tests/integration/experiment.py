@@ -313,7 +313,8 @@ def load_dataset(args):
     declared = plan(dataset['experiment_id'], args.kind)
     if any(dataset[key] != declared[key] for key in ('evidence_kind', 'schedule', 'protocol')):
         raise APIError('Dataset does not match this target kind or paired protocol')
-    if args.kind == 'live' and (dataset.get('purpose') not in ('formal', 'rehearsal') or 'raw_log_mark' not in dataset):
+    if args.kind == 'live' and (dataset.get('purpose') not in ('formal', 'rehearsal')
+                                or not set(deployment.SERVICE_LOGS) <= set(dataset.get('raw_log_mark', ()))):
         raise APIError('Live dataset has no purpose or raw log mark; declare it with this version of plan')
     return dataset
 

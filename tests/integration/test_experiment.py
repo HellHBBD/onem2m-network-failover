@@ -372,8 +372,10 @@ class LiveRunnerTest(unittest.TestCase):
         self.home = Path(directory.name)
         self.log = self.home / 'log.out'
         self.log.write_text('before\n')
-        self.paths = {'cse': self.log, 'runs': self.home / 'runs.jsonl'}
-        self.paths['runs'].touch()
+        self.paths = {'cse': self.log, 'runs': self.home / 'runs.jsonl',
+                      **{name: self.home / file for name, file in deployment.SERVICE_LOGS.items()}}
+        for name in ('runs', *deployment.SERVICE_LOGS):
+            self.paths[name].touch()
         self.facts = {'revision': {'commit': 'a' * 40, 'modified': False}, 'settings_sha256': 'b',
                       'settings': {'cse_base_url': 'http://127.0.0.1:8080/x', 'controller_url': 'http://127.0.0.1:1880',
                                    'device_url': 'http://127.0.0.1:8001'},

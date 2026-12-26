@@ -1,7 +1,9 @@
 """Evidence builder and deployment checks, on synthetic records only."""
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -10,12 +12,14 @@ import unittest
 from unittest.mock import patch
 
 from analysis import analyze
+import build_evidence
 from build_evidence import build
 import deployment
 from deployment import DeploymentError, OFFICIAL_CORE_SHA256, capture, core_bundle, digest, mark, require_official
 from experiment import plan
 
 START = 1_800_000_000_000
+ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = {'controller_url': 'http://127.0.0.1:1880', 'device_url': 'http://127.0.0.1:8001'}
 FILES = deployment.RAW_LOGS
 
@@ -86,10 +90,12 @@ class Fixture(unittest.TestCase):
         self.logs.append({'device': lines(measures['device']), 'controller': lines(measures['controller']),
             'runs': lines([{'run_id': run, 'started_at_ms': begin - 9_000, 'acquisition_mode': slot['condition']}]),
             'attempts-device': lines(attempts['device']), 'attempts-controller': lines(attempts['controller']),
-            'cse': ''.join(cse)})
+            'cse': ''.join(cse), 'device-log': 'INFO device_agent listening\n',
+            'controller-log': '[info] Server now running\n'})
         facts = {'revision': {'commit': 'a' * 40, 'modified': False}, 'settings_sha256': 'b' * 64,
                  'settings': SETTINGS, 'om2m': {'bundle': 'core.jar', 'sha256': OFFICIAL_CORE_SHA256},
-                 'processes': {'cse': [1, 1], 'controller': [2, 1], 'device': [3, 1]}}
+                 'processes': {'cse': [1, 1], 'controller': [2, 1], 'device': [3, 1]},
+                 'service_logs': {'controller': True, 'device': True}}
         runner = {'attempt_id': f'{run}-inject', 'run_id': run, 'started_at_ms': begin + 1, 'sender': 'runner',
                   'receiver': 'controller', 'observation': 'sender', 'class': 'fault_injection', 'scope': 'trial'}
         when = f'{stamp(begin + 3090)[:10]}T{stamp(begin + 3090)[11:19]}.090Z'
@@ -202,7 +208,7 @@ class BuildTest(Fixture):
         self.setUp()
         lines = self.logs[0]['attempts-device'].splitlines(keepends=True)
         self.logs[0]['attempts-device'] = ''.join(lines[:20] + lines[30:])
-        self.assert_missing(self.result(), 'device', '60 TELEMETRY_SENT measurement.* but 50 recorded')
+        self.assert_missing(self.result(), 'device', '10 TELEMETRY_SENT measurement.s. without a recorded request')
 
     def test_duplicated_and_conflicting_rows(self):
         line = self.logs[0]['attempts-device'].splitlines(keepends=True)[30]
@@ -313,6 +319,167 @@ class BuildTest(Fixture):
         (self.path.with_name('built')).rename(self.path.with_name('built-clean'))
         self.assertEqual(self.result(write=False), clean)
 
+    def drop(self, name, select, count=1, trial=0):
+        """Remove rows as a writer whose write failed would: the captured file and its hash still agree."""
+        begin = self.dataset['trials'][trial]['admitted_at_ms']
+        lines = self.logs[trial][name].splitlines(keepends=True)
+        chosen = [n for n, line in enumerate(lines) if select(json.loads(line), begin)][:count]
+        self.assertTrue(chosen)
+        self.logs[trial][name] = ''.join(line for n, line in enumerate(lines) if n not in chosen)
+        return len(chosen)
+
+    def add_polling_retrievals(self):
+        rows = [json.loads(line) for line in self.logs[0]['attempts-controller'].splitlines()]
+        template = rows[0]
+        rows += [{**template, 'attempt_id': f'poll-{n}', 'method': 'GET', 'receiver': 'cse', 'class': 'polling_retrieval',
+                  'target': 'Network_Device/telemetry/la', 'scope': 'trial', 'run_id': 'run-1',
+                  'started_at_ms': self.dataset['trials'][0]['admitted_at_ms'] + 1000 * n + 500} for n in range(20)]
+        self.logs[0]['attempts-controller'] = ''.join(json.dumps(row) + '\n' for row in rows)
+
+    def test_lost_rows_with_a_reported_write_failure(self):
+        """The reviewer's cases: without the service log each would be a lower count marked complete."""
+        in_window = lambda row, begin: begin <= row['started_at_ms'] < begin + 60_000
+        cases = {
+            '1 polling retrieval': (lambda r, b: r.get('class') == 'polling_retrieval', 1),
+            '10 polling retrievals': (lambda r, b: r.get('class') == 'polling_retrieval', 10),
+            'all peer readiness': (lambda r, b: r.get('class') == 'peer_readiness', 999),
+        }
+        message = '[error] [controller] attempt record not written: ENOSPC: no space left on device, write\n'
+        for name, (select, count) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.add_polling_retrievals()
+                lost = self.drop('attempts-controller', lambda r, b: in_window(r, b) and select(r, b), count)
+                self.logs[0]['controller-log'] += message * lost
+                self.assert_missing(self.result(), 'controller', f'reports {lost} unrecorded request')
+
+    def test_one_lost_telemetry_request_in_mid_window(self):
+        mid = lambda r, b: r.get('class') == 'telemetry_publication' and r['started_at_ms'] == b + 30_000
+        # Found by the two records disagreeing, with or without a reported failure.
+        self.drop('attempts-device', mid)
+        self.assert_missing(self.result(), 'device', '1 TELEMETRY_SENT measurement.s. without a recorded request')
+        self.setUp()
+        self.drop('attempts-device', mid)
+        self.logs[0]['device-log'] += '2026-01-01 00:00:00,000 ERROR device_agent HTTP attempt not recorded: OSError\n'
+        self.assert_missing(self.result(), 'device', 'reports 1 unrecorded request')
+        # A lost measurement is the reverse case.
+        self.setUp()
+        self.drop('device', lambda r, b: r['stage'] == 'TELEMETRY_SENT' and r['timestamp_ms'] == b + 30_000)
+        self.assert_missing(self.result(), 'device', 'without a TELEMETRY_SENT measurement')
+
+    def test_pairs_across_the_edges_of_the_window(self):
+        begin = self.dataset['trials'][0]['admitted_at_ms']
+        for edge in (begin, begin + 60_000):
+            row = f'"stage": "TELEMETRY_SENT", "timestamp_ms": {edge}'
+            self.replace_line('device', row, f'"stage": "TELEMETRY_SENT", "timestamp_ms": {edge - 2}')
+        first, _ = self.result()
+        self.assertEqual(first['issues'], [])
+
+    def test_one_loss_at_an_edge_is_not_hidden(self):
+        for offset in (0, 59_000):
+            with self.subTest(offset=offset):
+                self.setUp()
+                self.drop('attempts-device', lambda r, b: r.get('class') == 'telemetry_publication'
+                          and r['started_at_ms'] == b + offset)
+                self.assert_missing(self.result(), 'device', 'without a recorded request')
+
+    def test_service_log_is_required(self):
+        for case in ('not captured', 'unreadable', 'not the output of the service'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.write()
+                trial = self.dataset['trials'][0]
+                if case == 'not captured':
+                    del trial['raw_records']['logs']['device-log']
+                elif case == 'unreadable':
+                    trial['raw_records']['logs']['device-log'] = {'error': 'PermissionError'}
+                else:
+                    trial['deployment']['service_logs']['device'] = False
+                self.assert_missing(self.result(write=False), 'device', 'service log')
+
+    def test_lost_measurement_in_the_service_log_is_reported(self):
+        self.logs[0]['controller-log'] += '[error] [controller] measurement not written: ENOSPC\n'
+        self.logs[1]['device-log'] += 'ERROR device_agent measurement COMMAND_EXECUTED not written: OSError\n'
+        first, second = self.result()
+        self.assertRegex(' '.join(first['issues']), 'controller service log reports 1 unwritten')
+        self.assertRegex(' '.join(second['issues']), 'device service log reports 1 unwritten')
+
+    def test_service_log_content_is_not_shared(self):
+        self.logs[0]['controller-log'] += 'Viewer-0123456789abcdef01234567 attempt record not written: x\n'
+        self.result()
+        shared = b''.join(p.read_bytes() for p in (self.path.parent / 'built').rglob('*') if p.is_file())
+        self.assertNotIn(b'Viewer-0123', shared)
+
+    def test_revision_or_settings_changed_during_the_trial(self):
+        for key, value in (('revision', {'commit': 'f' * 40, 'modified': False}), ('settings_sha256', 'e' * 64)):
+            with self.subTest(key=key):
+                self.setUp()
+                self.dataset['trials'][1]['deployment_after'][key] = value
+                _, second = self.result()
+                self.assertRegex(' '.join(second['issues']), f'{key} changed')
+
+    def test_a_noisy_clock_sample_does_not_hide_a_step(self):
+        samples = self.dataset['trials'][0]['clock_samples']
+        stepped = [[at, offset + 50_000 * (n > 30), error] for n, (at, offset, error) in enumerate(samples)]
+        stepped[10][2] = 30_000
+        noisy = [list(row) for row in samples]
+        noisy[10][2] = 1_001
+        for value, reason, flags in ((stepped, 'moved 50', False), (noisy, 'uncertain by more than 1000 us', None)):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.dataset['trials'][0]['clock_samples'] = value
+                first, second = self.result()
+                self.assertEqual(first['clock'], {} if flags is None else
+                                 dict.fromkeys(('device', 'controller', 'cross_process'), flags))
+                self.assertRegex(' '.join(first['issues']), reason)
+                self.assertTrue(all(second['clock'].values()))
+
+    def test_unreadable_or_invalid_measurements_are_reported(self):
+        damage = {'FAULT_DETECTED': lambda line: line[:-20] + '\n', 'CONTROL_CONFIRMED': lambda line: '{broken\n',
+                  'TELEMETRY_ACQUIRED': lambda line: line.replace('"timestamp_ms"', '"time"')}
+        for stage, change in damage.items():
+            with self.subTest(stage=stage):
+                self.setUp()
+                line, = [x for x in self.logs[0]['controller'].splitlines(keepends=True) if stage in x]
+                self.replace_line('controller', line, change(line))
+                first, second = self.result()
+                self.assertRegex(' '.join(first['issues']), 'raw log controller: 1 unreadable or invalid')
+                self.assertEqual(second['issues'], [])
+
+    def test_missing_event_history_is_reported(self):
+        del self.dataset['trials'][0]['controller_events']
+        first, _ = self.result()
+        self.assertRegex(' '.join(first['issues']), 'no Controller event history')
+
+    def test_create_without_its_notification_is_reported(self):
+        begin = self.dataset['trials'][1]['admitted_at_ms']
+        url = 'http://127.0.0.1:1880/notify/telemetry'
+        entry = (f'[{stamp(begin + 30_005)} INFO] - org.eclipse.om2m.core.notifier.Notifier \nSending notify request to: {url}\n'
+                 f'[{stamp(begin + 30_005)} INFO] - org.eclipse.om2m.binding.http.RestHttpClient \nRequest to be send: POST {url} HTTP/1.1\n')
+        self.replace_line('cse', entry, '', trial=1)
+        _, second = self.result()
+        self.assertIsNone(second['http']['count'])
+        self.assertRegex(' '.join(second['issues']), '1 telemetry CREATE.s. without a logged notification')
+        # The Device's own note of a failed publish explains it.
+        (self.path.with_name('built')).rename(self.path.with_name('built-lost'))
+        self.logs[1]['device-log'] += 'WARNING device_agent telemetry 31 not published: TIMEOUT\n'
+        _, second = self.result()
+        self.assertIsNotNone(second['http']['count'])
+
+    def test_saved_tokens_are_refused(self):
+        secret = self.path.with_name('platform.env')
+        value = 'synthetic-internal-value'
+        secret.write_text(f'# synthetic\nINTERNAL_TOKEN={value}\n')
+        with patch.object(deployment, 'SECRETS_FILE', secret, create=True), patch.dict(os.environ, clear=False):
+            os.environ.pop('INTERNAL_TOKEN', None)
+            with self.assertRaisesRegex(ValueError, 'contains a token') as caught:
+                deployment.check_public(f'x {value} y')
+            self.assertNotIn(value, str(caught.exception))
+            deployment.check_public('harmless')
+            secret.write_text('not a settings line\n')
+            with self.assertRaisesRegex(ValueError, 'secrets file is unreadable'):
+                deployment.check_public('harmless')
+
     def test_private_text_is_refused(self):
         self.write()
         for text in ('/home/someone/x', 'CDevice-' + 'a' * 24):
@@ -320,6 +487,48 @@ class BuildTest(Fixture):
             self.path.write_text(json.dumps(self.dataset))
             with self.assertRaisesRegex(ValueError, 'dataset: contains'):
                 build(self.path)
+
+
+class WriterMessages(unittest.TestCase):
+    """Make the real writers of A and B fail; a changed message must fail here, not pass unnoticed."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)  # a folder cannot be opened for writing
+
+    def count(self, output, actor, kind):
+        return build_evidence.write_failures(output.encode())[actor][kind]
+
+    def test_device_writers(self):
+        from device_agent.attempts import AttemptLog
+        from device_agent.measurements import MeasurementLog
+        from om2m.client import OM2MClient
+        with self.assertLogs(level='WARNING') as logs:
+            AttemptLog(self.folder).record({'attempt_id': 'a', 'started_at_ms': 1, 'method': 'GET', 'target': 'x'}, 'cse')
+            MeasurementLog(self.folder).record(run_id='r', stage='TELEMETRY_SENT', timestamp_ms=1)
+            client = OM2MClient.__new__(OM2MClient)
+            client._on_request = lambda _: 1 / 0
+            client._report('ri', 'GET', 'op', 'path')
+        output = '\n'.join(logs.output)
+        self.assertEqual(self.count(output, 'device', 'HTTP attempt'), 2)
+        self.assertEqual(self.count(output, 'device', 'measurement'), 1)
+
+    def test_controller_writers(self):
+        script = ("const {createJournal}=require('./controller/lib/journal');"
+                  "createJournal({dir: process.argv[1]})('attempt', {});")
+        journal = subprocess.run(['node', '-e', script, os.devnull], cwd=ROOT, capture_output=True, text=True,
+                                 check=True, timeout=30)
+        self.assertEqual(self.count(journal.stderr, 'controller', 'HTTP attempt'), 1)
+        # The Controller core prints its measurement failure itself; the text is checked in its source.
+        source = (ROOT / 'controller' / 'lib' / 'core.js').read_text()
+        message, = re.findall(r'this\.log\.error\(`(measurement[^`$]*)\$\{e\.message\}`\)', source)
+        self.assertEqual(self.count(message, 'controller', 'measurement'), 1)
+
+    def test_unpublished_telemetry_message(self):
+        source = (ROOT / 'device_agent' / 'agent.py').read_text()
+        message, = re.findall(r'log\.warning\("(telemetry %s not published: %s)"', source)
+        self.assertRegex(message % (7, 'TIMEOUT'), build_evidence.TELEMETRY_UNSENT)
 
 
 class DeploymentTest(unittest.TestCase):
@@ -393,6 +602,21 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn('not included', rows['cse']['note'])
         log.unlink()
         self.assertIn('missing', capture(paths, [end], self.home / 'T04')[0]['cse']['error'])
+
+    def test_service_logs_are_captured_from_the_launch_folder(self):
+        paths = deployment.raw_paths(self.home)
+        for actor in ('device', 'controller'):
+            self.assertEqual(paths[f'{actor}-log'], deployment.ROOT / 'runtime' / 'platform' / f'{actor}.log')
+        folder = self.home / 'runtime' / 'platform'
+        folder.mkdir(parents=True)
+        with patch.object(deployment, 'ROOT', self.home), open(folder / 'device.log', 'ab') as log:
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stderr=log)
+            try:
+                self.assertTrue(deployment.writes_to_log(child.pid, 'device'))
+                self.assertFalse(deployment.writes_to_log(os.getpid(), 'device'))
+            finally:
+                child.kill()
+                child.wait()
 
     def test_run_mode(self):
         path = self.home / 'runs.jsonl'

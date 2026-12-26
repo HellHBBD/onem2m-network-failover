@@ -19,14 +19,18 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from om2m.settings import ConfigError, load_settings  # noqa: E402
+from om2m.settings import ConfigError, load_env_file, load_settings  # noqa: E402
 
 OFFICIAL_CORE_SHA256 = 'd830dab91137fc1f7e49bb48742c1e23de24552f849af1788c3fea681148edea'
 SERVICES = {'cse': 'cse_base_url', 'controller': 'controller_url', 'device': 'device_url'}
-# Raw logs captured per trial. cse is relative to the CSE copy, the others to runtime/measurements.
+# Raw logs captured per trial. cse is relative to the CSE copy, the service logs to runtime/platform,
+# the others to runtime/measurements. The service logs are where a failed write of a record shows.
+SERVICE_LOGS = {'device-log': 'device.log', 'controller-log': 'controller.log'}
 RAW_LOGS = {'device': 'device.jsonl', 'controller': 'controller.jsonl', 'runs': 'runs.jsonl',
             'attempts-device': 'attempts-device.jsonl', 'attempts-controller': 'attempts-controller.jsonl',
-            'cse': 'log.out'}
+            'cse': 'log.out', **SERVICE_LOGS}
+SECRETS_FILE = ROOT / 'config' / 'secrets' / 'platform.env'
+SECRET_NAMES = ('TEST_TOKEN', 'INTERNAL_TOKEN')
 
 
 class DeploymentError(RuntimeError):
@@ -44,7 +48,14 @@ def check_public(content):
         found.append('a personal path')
     if re.search(r'\b(admin|CDevice|CController|Viewer|notifier)-[0-9a-f]{24}', content):
         found.append('a role identity')
-    if any(value and value in content for value in map(os.environ.get, ('TEST_TOKEN', 'INTERNAL_TOKEN'))):
+    saved = {}
+    if SECRETS_FILE.exists():  # nf.py hands these to the services; this shell may not have them
+        try:
+            load_env_file(SECRETS_FILE, saved)
+        except (ConfigError, UnicodeError):
+            raise ValueError('cannot be checked: the local secrets file is unreadable') from None
+    tokens = [values.get(name) for values in (os.environ, saved) for name in SECRET_NAMES]
+    if any(value and value in content for value in tokens):
         found.append('a token')
     if found:
         raise ValueError('contains ' + ' and '.join(found))
@@ -178,6 +189,14 @@ def check_stopped(home):
     return {'revision': revision(), 'om2m': require_official(core_bundle(home.resolve()))}
 
 
+def writes_to_log(pid, name):
+    """Whether the service's error output is the log that is captured; else failures would not be seen."""
+    try:
+        return os.path.samefile(f'/proc/{pid}/fd/2', ROOT / 'runtime' / 'platform' / SERVICE_LOGS[f'{name}-log'])
+    except OSError:
+        return False
+
+
 def inspect():
     """Identify the one deployment behind the configured ports; refuse anything ambiguous."""
     settings = settings_in_use()
@@ -207,6 +226,7 @@ def inspect():
     return {'revision': revision(), 'om2m': require_official(core_bundle(home)), 'settings': public,
             'settings_sha256': digest(json.dumps(settings, sort_keys=True).encode()),
             'kernel': platform.release(), 'python': platform.python_version(),
+            'service_logs': {name: writes_to_log(pids[name], name) for name in ('controller', 'device')},
             # PID and kernel start tick: equal values later mean that the service never restarted.
             'processes': {name: [pids[name], started[name]] for name in sorted(pids)}}, home
 
@@ -252,8 +272,8 @@ class ClockWatch:
 # Raw logs -----------------------------------------------------------------------------
 
 def raw_paths(home):
-    folder = ROOT / 'runtime' / 'measurements'
-    return {name: (home if name == 'cse' else folder) / file for name, file in RAW_LOGS.items()}
+    folders = {'cse': home, **{name: ROOT / 'runtime' / 'platform' for name in SERVICE_LOGS}}
+    return {name: folders.get(name, ROOT / 'runtime' / 'measurements') / file for name, file in RAW_LOGS.items()}
 
 
 def mark(paths):

@@ -12,12 +12,23 @@ import json
 from pathlib import Path
 import re
 
-from analysis import manifest_trials, read_json
-from analysis_evidence import HTTP_CLASSES, SCOPES, choice, in_window, integer, normalize, require, text
-from deployment import OFFICIAL_CORE_SHA256, check_public, digest
+from jsonschema import Draft202012Validator
+
+from analysis import SCHEMAS, manifest_trials, read_json
+from analysis_evidence import HTTP_CLASSES, SCOPES, choice, control_events, in_window, integer, normalize, require, text
+from deployment import OFFICIAL_CORE_SHA256, RAW_LOGS, check_public, digest
 
 
 CLOCK_STEP_MS = 1        # resolution of the recorded timestamps
+CLOCK_ERROR_US = 1_000   # a reading less certain than the smallest step looked for proves nothing
+PAIR_MS = 500            # a measurement precedes its request by about 1 ms; the next one is 1 s later
+TELEMETRY_UNSENT = r'telemetry \d+ not published'  # the Device's note of a CREATE that may have reached no one
+# What the writers of A and B print when a record is lost; the tests produce these messages with their code.
+WRITE_FAILURES = {
+    'device': {'HTTP attempt': r'HTTP attempt not recorded:|on_request callback failed for ',
+               'measurement': r'measurement [A-Z_]+ not written:'},
+    'controller': {'HTTP attempt': r'attempt record not written:', 'measurement': r'measurement not written:'},
+}
 CLOCK_GAP_MS = 5_000     # longest accepted time without a clock sample
 CREATE_LEAD_MS = 5_000   # a CREATE may take 5 s, and its notification follows it
 ATTEMPT_FIELDS = ('attempt_id', 'run_id', 'started_at_ms', 'sender', 'receiver', 'observation', 'class', 'scope')
@@ -50,7 +61,7 @@ def load_records(trial, folder):
     """Bytes of every captured log, or the reason why one is unavailable."""
     logs = (trial.get('raw_records') or {}).get('logs') or {}
     data, gaps = {}, {}
-    for name in ('device', 'controller', 'runs', 'attempts-device', 'attempts-controller', 'cse'):
+    for name in RAW_LOGS:
         row = logs.get(name)
         if not row:
             gaps[name] = 'not captured'
@@ -88,13 +99,15 @@ def clock_flags(trial, same_services):
     samples = trial.get('clock_samples') or []
     if not samples:
         return {}, 'clocks not attested: no clock samples were recorded'
-    offsets = [offset for _, offset, _ in samples]
-    spread = max(offsets) - min(offsets)
-    allowed = CLOCK_STEP_MS * 1000 + 2 * max(error for _, _, error in samples)
-    if spread > allowed:
+    # Two readings differ for certain only beyond their own errors, so compare the certain bounds.
+    moved = max(offset - error for _, offset, error in samples) - min(offset + error for _, offset, error in samples)
+    if moved > CLOCK_STEP_MS * 1000:
         # The recorded step is itself the evidence, however complete the samples are.
+        offsets = [offset for _, offset, _ in samples]
         return ({'device': False, 'controller': False, 'cross_process': False},
-                f'the wall clock moved {spread / 1000:.1f} ms against the monotonic clock')
+                f'the wall clock moved {(max(offsets) - min(offsets)) / 1000:.1f} ms against the monotonic clock')
+    if max(error for _, _, error in samples) > CLOCK_ERROR_US:
+        return {}, f'clocks not attested: a sample is uncertain by more than {CLOCK_ERROR_US} us'
     times = [at for at, _, _ in samples]
     if times[0] > trial['admitted_at_ms'] or times[-1] < trial['window_end_ms']:
         return {}, 'clocks not attested: the samples do not cover the window'
@@ -126,6 +139,39 @@ def application_attempts(actor, content):
     if conflicts:
         issues.append(f'{conflicts} attempt ID(s) with conflicting records, not counted')
     return [same[0] for same in copies.values() if all(row == same[0] for row in same)], issues
+
+
+def bad_measurements(actor, content, validator):
+    """Lines of a measurement log that the analysis cannot use."""
+    rows, bad = json_rows(content)
+    return bad + sum(not validator.is_valid(row) or row['source'] != actor for row in rows)
+
+
+def write_failures(content):
+    """How many records of each kind a service reports as lost. Its log lines are never copied out."""
+    log = content.decode('utf-8', errors='replace')
+    return {actor: {kind: len(re.findall(pattern, log)) for kind, pattern in kinds.items()}
+            for actor, kinds in WRITE_FAILURES.items()}
+
+
+def unpaired_telemetry(trial, measured, requested):
+    """Measurements and telemetry requests of one run that have no partner and may concern the window.
+
+    The Device records TELEMETRY_SENT and then sends, so pairs are matched over the whole run,
+    including a pair that straddles an edge of the window.
+    """
+    requests, index, lost, extra = sorted(requested), 0, [], []
+    for at in sorted(measured):
+        while index < len(requests) and requests[index] < at:
+            extra.append(requests[index])
+            index += 1
+        if index < len(requests) and requests[index] - at <= PAIR_MS:
+            index += 1
+        else:
+            lost.append(at)
+    extra += requests[index:]
+    return (sum(trial['admitted_at_ms'] - PAIR_MS <= at < trial['window_end_ms'] for at in lost),
+            sum(in_window(trial, at) for at in extra))
 
 
 def cse_sends(content, settings):
@@ -160,7 +206,7 @@ def cse_sends(content, settings):
     return sorted(sends), [f'{n} {what}' for what, n in issues.items()]
 
 
-def attribute_sends(trial, sends, applications, runs):
+def attribute_sends(trial, sends, applications, runs, unsent):
     """Give each notification the Run ID of the CREATE that caused it.
 
     Both logs share one clock. A send that no CREATE explains is OM2M's subscription
@@ -185,12 +231,17 @@ def attribute_sends(trial, sends, applications, runs):
         rows.append({'attempt_id': f"cse-{trial['trial_id']}-{index:05}", 'run_id': run_id, 'started_at_ms': at,
                      'sender': 'cse', 'receiver': receiver, 'observation': 'sender',
                      'class': 'notification_delivery', 'scope': scope})
+    unsent.update(creates)
     return rows
 
 
-def build_trial(trial, folder):
+def build_trial(trial, folder, validator):
     data, gaps = load_records(trial, folder)
     issues = [f'raw log {name}: {reason}' for name, reason in gaps.items()]
+    for actor in ('device', 'controller'):
+        bad = bad_measurements(actor, data[actor], validator) if actor in data else 0
+        if bad:
+            issues.append(f'raw log {actor}: {bad} unreadable or invalid measurement(s)')
     issues += [f"raw log {name}: {row['note']}" for name, row in
                ((trial.get('raw_records') or {}).get('logs') or {}).items() if row.get('note')]
     facts, after = trial.get('deployment') or {}, trial.get('deployment_after') or {}
@@ -198,6 +249,12 @@ def build_trial(trial, folder):
     if not same_services:
         issues.append('services after the window: ' + (after.get('error') or (
             'a service was restarted' if after.get('processes') else 'not recorded')))
+    for key in ('revision', 'settings_sha256'):
+        if 'error' not in after and after and after.get(key) != facts.get(key):
+            issues.append(f'{key} changed between admission and the end of the window')
+    history = control_events(trial)[1]
+    if history:
+        issues.append(history)
     clock, reason = clock_flags(trial, same_services)
     if reason:
         issues.append(reason)
@@ -221,6 +278,18 @@ def build_trial(trial, folder):
         if f'attempts-{actor}' in data:
             found[actor], partial[actor] = application_attempts(actor, data[f'attempts-{actor}'])
     applications = [row for rows in found.values() for row in rows]
+    # The writers go on after a failed write, so only the service's own log shows a lost record.
+    for actor in ('device', 'controller'):
+        if f'{actor}-log' in gaps:
+            partial[actor].append(f'the service log is not available, so lost records cannot be ruled out')
+            continue
+        if not (facts.get('service_logs') or {}).get(actor):
+            partial[actor].append('the service log was not confirmed to receive the output of the service')
+        lost = write_failures(data[f'{actor}-log'])[actor]
+        if lost['HTTP attempt']:
+            partial[actor].append(f"the service log reports {lost['HTTP attempt']} unrecorded request(s)")
+        if lost['measurement']:
+            issues.append(f"{actor} service log reports {lost['measurement']} unwritten measurement(s)")
     # Two independent records of the same act must agree, so a lost row or a mixed log shows.
     for actor, stage, container in (('device', 'TELEMETRY_SENT', 'telemetry'),
                                     ('controller', 'COMMAND_SENT', 'commands')):
@@ -228,15 +297,25 @@ def build_trial(trial, folder):
             measured = {json.dumps(row, sort_keys=True) for row in json_rows(data[actor])[0]
                         if row.get('stage') == stage and row.get('run_id') == trial['run_id']
                         and integer(row.get('timestamp_ms')) and in_window(trial, row['timestamp_ms'])}
-            # The measurement is written a moment before its request, so one may straddle an edge.
-            sent = sum(row.get('method') == 'POST' and row.get('target', '').endswith('/' + container)
-                       and row['run_id'] == trial['run_id'] and in_window(trial, row['started_at_ms'])
-                       for row in found[actor])
-            if abs(len(measured) - sent) > (stage == 'TELEMETRY_SENT'):
+            posts = [row for row in found[actor] if row.get('method') == 'POST'
+                     and row.get('target', '').endswith('/' + container) and row['run_id'] == trial['run_id']]
+            if stage == 'TELEMETRY_SENT':
+                times = [row['timestamp_ms'] for row in {(r.get('event_id'), r['timestamp_ms']): r
+                         for r in json_rows(data[actor])[0] if r.get('stage') == stage
+                         and r.get('run_id') == trial['run_id'] and integer(r.get('timestamp_ms'))}.values()]
+                lost, extra = unpaired_telemetry(trial, times, [row['started_at_ms'] for row in posts])
+                if lost:
+                    partial[actor].append(f'{lost} {stage} measurement(s) without a recorded request')
+                if extra:
+                    partial[actor].append(f'{extra} recorded telemetry request(s) without a {stage} measurement')
+                continue
+            sent = sum(in_window(trial, row['started_at_ms']) for row in posts)
+            if len(measured) != sent:
                 partial[actor].append(f'{len(measured)} {stage} measurement(s) but {sent} recorded request(s)')
     if 'cse' in data and facts.get('settings'):
+        unsent = {}
         sends, partial['cse'] = cse_sends(data['cse'], facts['settings'])
-        found['cse'] = attribute_sends(trial, sends, applications, starts)
+        found['cse'] = attribute_sends(trial, sends, applications, starts, unsent)
         routes = Counter(route for _, route in sends)
         for route, (_, writer, container) in ROUTES.items():
             # Notifications can fail to appear in one mode only: Polling has no telemetry SUB.
@@ -245,10 +324,19 @@ def build_trial(trial, folder):
             if not routes[route] and any(row.get('method') == 'POST' and row['sender'] == writer
                                          and row.get('target', '').endswith('/' + container) for row in applications):
                 partial['cse'].append(f'no {route} request is logged although {container} were created')
+            elif container == 'telemetry':
+                # Every other telemetry CREATE has a notification, unless the Device says that it failed.
+                failed = len(re.findall(TELEMETRY_UNSENT, data.get('device-log', b'').decode('utf-8', errors='replace')))
+                silent = sum(in_window(trial, row['started_at_ms']) for row in unsent.get((writer, container), ()))
+                if silent > failed:
+                    partial['cse'].append(f'{silent} telemetry CREATE(s) without a logged notification')
     attempts, coverage = [], {}
     for actor in ('device', 'controller', 'cse'):
         if actor not in found:
             coverage[actor] = 'missing'
+            issues += [f'HTTP {actor}: {reason}' for reason in partial[actor]]
+            if actor == 'cse' and 'cse' not in gaps:
+                issues.append('HTTP cse: the deployment settings were not recorded')
             continue
         foreign = [row for row in found[actor] if in_window(trial, row['started_at_ms'])
                    and (row['scope'] != 'trial' or row['run_id'] != trial['run_id'])]
@@ -274,10 +362,11 @@ def build(dataset_path):
     require(dataset['evidence_kind'] == 'live' and trials, 'dataset: expected a live dataset with admitted trials')
     check_builds(trials)
     folder = dataset_path.with_name(dataset_path.stem + '.records')
+    validator = Draft202012Validator(read_json(SCHEMAS / 'measurement.schema.json'))
     runs, attempts, notes = {}, [], []
     streams = {'device': [], 'controller': []}
     for trial in trials:
-        data, rows, runs[trial['run_id']] = build_trial(trial, folder)
+        data, rows, runs[trial['run_id']] = build_trial(trial, folder, validator)
         attempts += rows
         for name, parts in streams.items():
             content = data.get(name, b'')
