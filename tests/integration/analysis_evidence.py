@@ -18,6 +18,11 @@ Pass one JSON object with optional ``runs`` (keyed by Run ID) and
 * ``http_coverage``: runner/device/controller/cse mapped to sender_complete,
   partial, receiver_only, or missing. Complete attests logging of all in-scope
   outbound attempts by the actor, including retries and attempts with no reply.
+* ``evidence_issues``: reasons for values that ``build_evidence.py`` left out;
+  the analysis lists them with the trial.
+
+``build_evidence.py`` writes this object for live trials. Its extra top-level keys
+describe the build and are not evaluated.
 
 §9 decisions are not supplied here: they come from the Controller measurement
 log, and conflicts/revocations from the ``/api/events`` response the runner saves
@@ -90,6 +95,9 @@ def normalize(data):
                     f'{where}.fault_attribution')
         require("controller" not in run, f"{where}.controller: decisions are read from Controller "
                 "measurements and the dataset's controller_events, not from this file")
+        if "evidence_issues" in run:
+            require(isinstance(run["evidence_issues"], list) and all(map(text, run["evidence_issues"])),
+                    f"{where}.evidence_issues")
         if "http_coverage" in run:
             coverage = run["http_coverage"]
             require(isinstance(coverage, dict) and all(

@@ -58,7 +58,7 @@ def measurements(paths, trials):
     for path, expected_source in paths:
         with path.open(encoding="utf-8") as stream:
             for line_no, line in enumerate(stream, 1):
-                entry = {"input": str(path), "line": line_no}
+                entry = {"input": path.name, "line": line_no}
                 try:
                     row = json.loads(line)
                 except ValueError:
@@ -198,7 +198,7 @@ def fault_attribution(trial, fault, first_sent, trigger_sent, trigger_detect, fi
 
 
 def analyze_trial(trial, rows, evidence, attempts, input_issues):
-    issues = list(input_issues)
+    issues = [*input_issues, *evidence.get("evidence_issues", [])]
     groups = defaultdict(list)
     for row in rows:
         key = (row['stage'], None if row['stage'] == 'FAULT_INJECTED' else row['event_id'],
@@ -366,7 +366,7 @@ def analyze(dataset, device, controller, evidence, output, *, regenerate=False):
                                sorted(input_issues[trial["run_id"]].items())]) for trial in trials]
     summary = aggregate(manifest, analyzed, attempts, Counter(entry["status"] for entry in raw))
     summary["unmatched_evidence_run_ids"] = sorted(evidence_runs.keys() - run_index.keys())
-    summary["inputs"] = {k: str(v) if v is not None else None for k, v in
+    summary["inputs"] = {k: v.name if v is not None else None for k, v in
                          {"dataset": dataset, "device": device, "controller": controller, "evidence": evidence}.items()}
     artifacts = {
         "trials.json": dumps({"evidence_kind": manifest["evidence_kind"], "experiment_id": manifest["experiment_id"],
