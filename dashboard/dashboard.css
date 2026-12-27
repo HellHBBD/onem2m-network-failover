@@ -105,8 +105,10 @@ button:disabled { color: var(--muted); cursor: not-allowed; }
 .grid-line { stroke: #a5b4c4; }
 .limit-line { stroke: #996505; stroke-width: 1.5; stroke-dasharray: 1 4; stroke-linecap: round; }
 .tick { fill: var(--muted); font: 12px system-ui, sans-serif; }
-.trace.a { fill: var(--blue); stroke: var(--blue); }
-.trace.b { fill: var(--surface); stroke: var(--teal); }
+.trace.a { stroke: var(--blue); }
+.trace.b { stroke: var(--teal); }
+circle.trace.a { fill: var(--blue); }
+rect.trace.b { fill: var(--surface); }
 polyline.trace { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 polyline.trace.b { stroke-dasharray: 5 3; }
 .axis { display: flex; justify-content: space-between; gap: .3rem; margin-inline: 12% 3%; font-size: .74rem; color: var(--muted); }
