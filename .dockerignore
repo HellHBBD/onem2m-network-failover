@@ -1,0 +1,16 @@
+# Allow list: nothing enters the build context unless it is named here, so local
+# secrets, settings, runtime data and the OM2M archive cannot reach the image.
+*
+!scripts/nf.py
+!om2m/*.py
+!device_agent/*.py
+!controller/settings.js
+!controller/flows.json
+!controller/lib/*.js
+!dashboard/index.html
+!dashboard/dashboard.css
+!dashboard/dashboard.mjs
+!dashboard/api.mjs
+!config/settings.example.json
+!config/acp/*.json
+!container/demo.py
