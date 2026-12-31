@@ -242,6 +242,27 @@ class ProvisionTests(Base):
             self.platform.initialize()
         self.assertNotIn("Network_ACP_telemetry", self.cse.tree)
 
+    def test_readers_cannot_learn_a_role_originator(self):
+        self.platform.initialize()
+        for role, name in self.platform.aes.items():
+            self.assertEqual(self.cse.tree[name]["a"]["aei"], self.platform.ae_id(role))
+            self.assertNotEqual(self.platform.ae_id(role), self.platform.identities[role].originator)
+        public = {self.platform.ae_id(role) for role in self.platform.aes}
+        for container in CONTAINERS:  # the public name holds no permission anywhere
+            acp = load_acp(container, self.platform.identities)["m2m:acp"]
+            self.assertFalse(public & set(policy_map(acp["pv"])) | public & set(policy_map(acp["pvs"])))
+
+    def test_originator_must_differ_from_the_public_ae_id(self):
+        same = load_identities({**ENV, "OM2M_DEVICE_ORIGINATOR": "CNetwork_Device"})
+        with self.assertRaisesRegex(ConfigError, "public AE-ID"):
+            Provisioner(self.platform.settings, same, load_limits())
+
+    def test_ae_registered_by_an_older_version_is_refused(self):
+        self.platform.client("DEVICE").create("", 2, {"m2m:ae": {
+            "rn": "Network_Device", "api": self.platform.app_id("DEVICE"), "rr": True}})
+        with self.assertRaisesRegex(ProvisionError, "different AE-ID"):
+            self.platform.initialize()
+
     def test_subscriptions_by_mode(self):
         self.platform.initialize()
         self.platform.subscribe("notification")

@@ -99,7 +99,7 @@ def load_identities(env: Optional[Mapping[str, str]] = None, *,
         if originator.lower() in DEFAULT_IDENTITIES and not (allow_default and role == "ADMIN"):
             raise ConfigError(f"OM2M_{role}_ORIGINATOR uses a default identity")
         if role in ("DEVICE", "CONTROLLER") and not originator.startswith("C"):
-            raise ConfigError(f"OM2M_{role}_ORIGINATOR must start with 'C' to become the AE-ID")
+            raise ConfigError(f"OM2M_{role}_ORIGINATOR must start with 'C'")
         raw = env.get(f"OM2M_{role}_AUTH_HEADERS", "")
         try:
             auth = json.loads(raw) if raw else {}
