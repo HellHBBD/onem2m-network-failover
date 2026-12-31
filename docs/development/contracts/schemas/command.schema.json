@@ -22,12 +22,14 @@
     "from_path": {
       "type": "string",
       "enum": [
-        "A"
+        "A",
+        "B"
       ]
     },
     "target_path": {
       "type": "string",
       "enum": [
+        "A",
         "B"
       ]
     },
@@ -51,5 +53,8 @@
     "trigger_event_id",
     "issued_at"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {"properties": {"from_path": {"const": "A"}}},
+  "then": {"properties": {"target_path": {"const": "B"}}},
+  "else": {"properties": {"target_path": {"const": "A"}}}
 }

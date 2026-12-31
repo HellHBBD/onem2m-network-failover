@@ -18,8 +18,8 @@ from . import errors
 from .attempts import AttemptLog
 from .clock import SystemClock, iso_ms, parse_iso_ms
 from .measurements import MeasurementLog
-from .payloads import canonical, command_errors, path_healthy, scenario_request_errors
-from .simulator import SCENARIOS, PathSimulator
+from .payloads import OTHER_PATH, canonical, command_errors, path_healthy, scenario_request_errors
+from .simulator import PATH_OPERATIONS, SCENARIOS, PathSimulator
 
 log = logging.getLogger("device_agent")
 
@@ -213,7 +213,7 @@ class DeviceAgent:
     # ---------------------------------------------------------------- scenarios
     def apply_scenario(self, body) -> dict:
         """Validation order after token/test-mode checks: body, conflict, readiness, run match."""
-        problem = scenario_request_errors(body, SCENARIOS)
+        problem = scenario_request_errors(body, (*SCENARIOS, *PATH_OPERATIONS))
         if problem:
             raise errors.invalid(problem)
         self._begin()
@@ -224,12 +224,17 @@ class DeviceAgent:
                 if body["run_id"] != self._run_id:
                     raise errors.conflict("run_id does not match the current run")
                 scenario = body["scenario"]
-                self._sim.apply(scenario)
-                self._ack_drop = scenario == "ACK_DROP"
-                self._exec_fail = scenario == "EXECUTION_FAIL"
+                extra = {}
+                if scenario in PATH_OPERATIONS:
+                    # Path quality only: an armed ACK_DROP or EXECUTION_FAIL stays armed.
+                    extra["changed"] = self._sim.apply_path_operation(scenario)
+                else:
+                    self._sim.apply(scenario)
+                    self._ack_drop = scenario == "ACK_DROP"
+                    self._exec_fail = scenario == "EXECUTION_FAIL"
                 applied_at = iso_ms(self.clock.now_ms())
             log.info("scenario %s applied to run %s", scenario, body["run_id"])
-            return {"run_id": body["run_id"], "scenario": scenario, "applied_at": applied_at}
+            return {"run_id": body["run_id"], "scenario": scenario, "applied_at": applied_at, **extra}
         finally:
             self._end()
 
@@ -305,7 +310,7 @@ class DeviceAgent:
     def _read_commands(self, run_id: str, gen: int):
         """Read the container with bounded retries: one failed read must not lose a command.
 
-        Only the read is retried. Run, generation and path B are checked again before execution.
+        Only the read is retried. Run, generation and both paths are checked again before execution.
         """
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
@@ -340,8 +345,8 @@ class DeviceAgent:
             if cmd["run_id"] != run_id or self._paused:
                 log.warning("dropped command %s: not on the current running run", cid)
                 return False
-            if self.active_path != "A":
-                log.warning("rejected command %s: device is not on path A", cid)
+            if self.active_path != cmd["from_path"]:
+                log.warning("rejected command %s: device is not on path %s", cid, cmd["from_path"])
                 return True
 
         # §8: obtain a same-run, ready Controller health response before modifying state.
@@ -357,21 +362,20 @@ class DeviceAgent:
                 log.warning("dropped command %s: run generation changed", cid)
                 return False
             now = self.clock.now_ms()
-            b_ok = path_healthy(self._sim.latest_b(), now, **self._thresholds())
+            target = OTHER_PATH[self.active_path]     # equals target_path: checked above
+            target_ok = path_healthy(self._sim.latest(target), now, **self._thresholds())
             fail_reason = None
             if self._exec_fail:
                 self._exec_fail = False
                 fail_reason = "simulated execution failure"
-            elif not b_ok:
-                fail_reason = "backup path B is not healthy or not fresh"
+            elif not target_ok:
+                fail_reason = f"target path {target} is not healthy or not fresh"
             if fail_reason is None:
-                self.active_path = "B"
+                self.active_path = target
                 self.last_command_id = cid
-                state = {"run_id": run_id, "active_path": "B", "last_command_id": cid,
-                         "timestamp": iso_ms(now)}
-            else:
-                state = {"run_id": run_id, "active_path": "A", "last_command_id": None,
-                         "timestamp": iso_ms(now)}
+            # After a failure this repeats the unchanged path and last applied command.
+            state = {"run_id": run_id, "active_path": self.active_path,
+                     "last_command_id": self.last_command_id, "timestamp": iso_ms(now)}
             ack_dropped = fail_reason is None and self._ack_drop
             if ack_dropped:
                 self._ack_drop = False
@@ -383,12 +387,10 @@ class DeviceAgent:
         if not self._publish("state", state):
             log.error("state for command %s could not be published", cid)
         ack_ts = max(self.clock.now_ms(), parse_iso_ms(state["timestamp"]))
-        if fail_reason is None:
-            ack = {"run_id": run_id, "command_id": cid, "status": "SUCCESS", "active_path": "B",
-                   "message": "switched to path B", "timestamp": iso_ms(ack_ts)}
-        else:
-            ack = {"run_id": run_id, "command_id": cid, "status": "FAILED", "active_path": "A",
-                   "message": fail_reason, "timestamp": iso_ms(ack_ts)}
+        ack = {"run_id": run_id, "command_id": cid,
+               "status": "SUCCESS" if fail_reason is None else "FAILED",
+               "active_path": state["active_path"],
+               "message": fail_reason or f"switched to path {target}", "timestamp": iso_ms(ack_ts)}
         self._executed[cid] = {"canon": canon, "ack": ack, "ack_dropped": ack_dropped}
         if ack_dropped:
             log.info("ACK_DROP: ACK for command %s intentionally not created", cid)

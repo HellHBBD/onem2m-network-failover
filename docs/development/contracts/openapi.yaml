@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Network Failover Dashboard and Test API",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Controlled same-origin local deployment only. Public reads require no token. Internal lifecycle interfaces are in docs/development/CONTRACT.md §8."
   },
   "servers": [{"url": "http://127.0.0.1:1880"}],
@@ -10,7 +10,7 @@
     "/api/status": {
       "get": {
         "operationId": "status",
-        "description": "Return the current ready run snapshot. Before the first telemetry, latest_telemetry is null. An unobserved state is represented by null active_path, last_command_id and state_timestamp. During an otherwise healthy run retain the last accepted telemetry even when stale; clients evaluate its timestamp and each measured_at at display time. active_path is the last observed Device State, not a health claim. updated_at is the snapshot update time, not a replacement for the sample times. last_command_id follows observed state, whereas pending_command_id identifies the unresolved command in PENDING or UNKNOWN. If infrastructure is unavailable, return 503 rather than presenting a cached snapshot as current.",
+        "description": "Return the current ready run snapshot. Before the first telemetry, latest_telemetry is null. An unobserved state is represented by null active_path, last_command_id and state_timestamp. During an otherwise healthy run retain the last accepted telemetry even when stale; clients evaluate its timestamp and each measured_at at display time. active_path is the last observed Device State, not a health claim. updated_at is the snapshot update time, not a replacement for the sample times. last_command_id is the last command the Device applied in either direction, null until the first one, and follows observed state, whereas pending_command_id identifies the unresolved command in PENDING or UNKNOWN. If infrastructure is unavailable, return 503 rather than presenting a cached snapshot as current.",
         "security": [],
         "responses": {
           "200": {"description": "Ready run snapshot", "content": {"application/json": {"schema": {"$ref": "./schemas/status.schema.json"}}}},
@@ -63,7 +63,7 @@
     "/api/test/scenario": {
       "post": {
         "operationId": "scenario_response",
-        "description": "Apply a test scenario to the specified ready run; 200 acknowledges injection only. Validate in order: test mode, token, body, conflicting lifecycle/scenario operation, readiness/dependencies, then run match. A different run on a ready service is 409.",
+        "description": "Apply a test scenario to the specified ready run; 200 acknowledges injection only. FAULT_A, FAULT_B, FAULT_ALL, RECOVER_A, RECOVER_B and RECOVER_ALL change only the paths they name and return changed=false when nothing had to change. Validate in order: test mode, token, body, conflicting lifecycle/scenario operation, readiness/dependencies, then run match. A different run on a ready service is 409.",
         "security": [{"TestToken": []}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "./schemas/scenario-request.schema.json"}}}},
         "responses": {

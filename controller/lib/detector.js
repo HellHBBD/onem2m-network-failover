@@ -1,5 +1,6 @@
 'use strict';
-// CONTRACT §4.1–4.2: freshness, deduplication, ordering and consecutive A-anomaly counting.
+// CONTRACT §4.1–4.2: freshness, deduplication, ordering and consecutive anomaly counting
+// for the active path. Each sample names the path the Device was using, so a switch starts a new count.
 // Pure: no I/O, the caller passes the evaluation time.
 
 const { parseIso } = require('./time');
@@ -24,13 +25,16 @@ function pathHealthy(path, t) {
   return path.status === 'UP' && path.latency_ms < t.latencyMs && path.packet_loss_pct < t.lossPct;
 }
 
+const otherPath = (path) => (path === 'A' ? 'B' : 'A');
+
 class AnomalyDetector {
   constructor(runId, thresholds = {}) {
     this.runId = runId;
     this.t = { ...DEFAULTS, ...thresholds };
-    this.count = 0;               // consecutive valid abnormal A observations
+    this.path = 'A';              // active path of the latest sample; the count belongs to it
+    this.count = 0;               // consecutive valid abnormal observations of that path
     this.highWater = 0;           // highest recognized sequence of this run
-    this.lastValidAMs = null;     // measured_at of the last valid A observation
+    this.lastValidMs = null;      // measured_at of its last valid observation
     this.byEvent = new Map();     // event_id -> canonical payload
     this.bySeq = new Map();       // sequence -> canonical payload
   }
@@ -39,9 +43,9 @@ class AnomalyDetector {
     return this.count >= this.t.consecutive;
   }
 
-  /** Clear the run when the last valid A is older than freshness (no silent filling). */
+  /** Clear the run when the last valid observation is older than freshness (no silent filling). */
   expire(nowMs) {
-    if (this.count > 0 && (this.lastValidAMs === null || nowMs - this.lastValidAMs > this.t.freshnessMs)) {
+    if (this.count > 0 && (this.lastValidMs === null || nowMs - this.lastValidMs > this.t.freshnessMs)) {
       this.count = 0;
       return true;
     }
@@ -56,13 +60,13 @@ class AnomalyDetector {
    *   'older'      new payload with an already-passed sequence (out of order): ignored
    *   'conflict'   same event_id or same sequence with different content: rejected, audit it
    *   'invalid'    current-run payload with bad structure: breaks the consecutive count
-   *   'observed'   new sequence processed (A may still be unusable)
+   *   'observed'   new sequence processed (the active path may still be unusable)
    */
   observe(payload, nowMs) {
     if (!payload || typeof payload !== 'object' || payload.run_id !== this.runId) {
       return { kind: 'other-run' };
     }
-    const prevCount = this.count;
+    let prevCount = this.count;
     if (!isTelemetry(payload)) {
       const seq = payload.sequence;
       const known = Number.isInteger(seq) && seq >= 1;
@@ -88,33 +92,40 @@ class AnomalyDetector {
     this.highWater = payload.sequence;
     this.expire(nowMs);
     if (gap) this.count = 0;
+    if (payload.active_path !== this.path) {
+      this.path = payload.active_path;
+      this.count = 0;
+      this.lastValidMs = null;
+      prevCount = 0;
+    }
 
     const ts = parseIso(payload.timestamp);
-    const { A, B } = payload.paths;
-    const aValid = pathUsable(A, ts, nowMs, this.t.freshnessMs);
-    const bUsable = pathUsable(B, ts, nowMs, this.t.freshnessMs);
-    let aAbnormal = false;
-    if (!aValid) {
+    const active = payload.paths[this.path];
+    const alternate = payload.paths[otherPath(this.path)];
+    const activeValid = pathUsable(active, ts, nowMs, this.t.freshnessMs);
+    const alternateUsable = pathUsable(alternate, ts, nowMs, this.t.freshnessMs);
+    let activeAbnormal = false;
+    if (!activeValid) {
       this.count = 0;
     } else {
-      aAbnormal = pathAbnormal(A, this.t);
-      this.count = aAbnormal ? this.count + 1 : 0;
-      this.lastValidAMs = parseIso(A.measured_at);
+      activeAbnormal = pathAbnormal(active, this.t);
+      this.count = activeAbnormal ? this.count + 1 : 0;
+      this.lastValidMs = parseIso(active.measured_at);
     }
     const n = this.t.consecutive;
     return {
       kind: 'observed',
       sample: payload,
       gap,
-      aValid,
-      aAbnormal,
-      bUsable,
-      bHealthy: bUsable && pathHealthy(B, this.t),
-      bAbnormal: bUsable && pathAbnormal(B, this.t),
+      path: this.path,
+      activeValid,
+      activeAbnormal,
+      alternateUsable,
+      alternateHealthy: alternateUsable && pathHealthy(alternate, this.t),
       count: this.count,
       detected: prevCount < n && this.count >= n, // FAULT_DETECTED transition
     };
   }
 }
 
-module.exports = { AnomalyDetector, pathUsable, pathAbnormal, pathHealthy, DEFAULTS };
+module.exports = { AnomalyDetector, otherPath, pathUsable, pathAbnormal, pathHealthy, DEFAULTS };

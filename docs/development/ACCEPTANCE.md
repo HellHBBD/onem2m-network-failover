@@ -1,6 +1,8 @@
-# Acceptance plan — freeze candidate v0.3
+# Acceptance plan — v0.4
 
-所有下列狀態目前均為 NOT RUN，不能將 fixtures 當實測。核心目標來自已確認 Proposal；新增細部規則為團隊建議。
+本表是驗收規格，不記錄結果。Demo v3 修改了 F04、F09、F10、F20 並新增 F23–F26；實際執行過的項目見 [Demo v3](demo-v3.md)。正式 40 次比較實驗依 v0.3 執行，不受這些修改影響。
+
+不能將 fixtures 當實測。核心目標來自已確認 Proposal；新增細部規則為團隊建議。
 
 | ID | Scenario | Expected | Owner |
 |---|---|---|---|
@@ -10,12 +12,12 @@
 | F01 | NORMAL | 無誤報、A 不切換 | B+C |
 | F02 | TRANSIENT | 未達連續 3 筆，不發 command | B+C |
 | F03 | PERSISTENT | A→B；相同 command_id 的 ACK + State 一致，且只執行一次 | B+C |
-| F04 | BOTH_BAD | 第三筆有效 A 異常後 BLOCKED，無命令且告警；B 恢復健康且 A 仍連續異常時可切換；A 恢復或中斷連續條件則回 IDLE | B+C |
+| F04 | BOTH_BAD | 第三筆有效 A 異常後 BLOCKED，無命令且告警；B 恢復健康且 A 仍連續異常時可切換；A 恢復或中斷連續條件則解除 BLOCKED（未曾有命令時為 IDLE） | B+C |
 | F05 | STALE_BACKUP | B 資料 >3s，禁止切換 | B+C |
 | F06 | duplicate/out-of-order telemetry | 不重複計數；gap 不誤判連續 | B+C |
 | F07 | duplicate command | 執行一次；重送相同 ACK | B+C |
 | F08 | ACK_DROP | 5s 時 UNKNOWN；retrieve state/ACK；若無完整證據，不標 SUCCESS | B+C |
-| F09 | EXECUTION_FAIL | 匹配 FAILED ACK 與新發布的 A/null state 才可確認 FAILED，不假報成功 | B+C |
+| F09 | EXECUTION_FAIL | 匹配 FAILED ACK 與新發布的未改變 state（首次命令為 A/null） 才可確認 FAILED，不假報成功 | B+C |
 | F10 | RECOVERY after F03 | 保持 B，不反覆切換 | B+C |
 | F11 | LINK_DOWN | 按約定連續 3 筆觸發，B 正常才切換 | B+C |
 | F12 | CSE 暫時不可用 | 連線錯誤、有限重試、無假成功 | A+B+C |
@@ -26,9 +28,13 @@
 | F17 | 邊界與連續性 | 分別測 latency=100 ms、loss=10%、DOWN 計異常；兩路 age=3s 有效、>3s 不可用。遺失、序號缺口、過期 A、未來時間或無效資料不得補足三連；重複／錯序不得重算 | B+C |
 | F18 | ACK 時序 | ACK 早於 CREATE 回應仍核對；CREATE 回傳不明不得直接標 FAILED；相同 ACK 不重複計；完整證據恰好 5s 準時，超過則先逾時再記晚到。以受控時鐘測等號邊界 | B+C |
 | F19 | 任一服務重啟／未 start 的冷啟動 | peer 探測後關 gate，Dashboard 及 test reset 回 503，舊命令不進入新 run；A 驗證回呼／訂閱並 start 後才恢復 | A+B+C |
-| F20 | F03 後 B 異常 | 發警報、不發反向命令；歷史 SUCCESS 與 B 當下健康分開呈現 | B+C |
+| F20 | F03 後 B 異常 | A 健康且新鮮：B 連續 3 筆異常後 B→A，新 Command ID、同 run；A 不可用：BLOCKED、無命令。取代 v0.3「只告警」的行為 | B+C |
 | F21 | HTTP 邊界 | ready 但空歷史為 `items=[]`；過期觀測可呈現但標示 stale；未就緒或已知依賴失效為 503；事件同時同序以 ID 排定 | B+C |
 | F22 | Acquisition parity and isolation | Replay equivalent ordered observations at matched evaluation times through both adapters and verify the same §4/§9 decisions. In Polling, exercise repeated and batched CINs, gaps, expired/malformed data, incomplete/unavailable history, residual telemetry callbacks, and an in-flight poll crossing reset. Verify no duplicate count or stale-generation mutation; command and ACK notifications still work. | B+C; A verifies retained history |
+| F23 | 逐路徑操作 | FAULT／RECOVER × A／B／ALL 只改指定路徑；重複要求 `changed=false` 且無紀錄；不重設 run | B+C |
+| F24 | 同 run 多次切換 | A→B→A 各有獨立 Command／ACK／State；兩次切換間原路徑恢復不觸發切回 | B+C |
+| F25 | 較早命令的重複或晚到證據 | 不確認、不撤銷較晚命令；內容不同者記安全稽核 | B+C |
+| F26 | 未解命令期間目前路徑異常 | 保持 UNKNOWN，不建立新命令 | B+C |
 | S01 | Device/Controller 各自使用允許身分寫入 | CREATE 正常，RSC 正確 | A |
 | S02 | Device 或 Viewer CREATE commands | CSE 拒絕，保留證據 | A+C |
 | S03 | Least privilege and course permission profiles | Record the role/resource/operation matrix and positive and negative tests for subscriber `50`, viewer `34`, authorized CIN writes, denied writer DELETE, unauthorized UPDATE, and separate SUB administration and endpoint permissions. | A |
@@ -71,4 +77,4 @@ Count actual HTTP send attempts started in each trial's 60-second window across 
 - **Submission:** C coordinates the checklist; all contributors confirm source/history, TA repository access, and GitHub URL submission through Moodle. Submit final slides if a new presentation is produced. Keep a written report planned, with contributions from all three, pending authoritative clarification of its submission requirement. The reported Moodle/W18 presentation-duration and report discrepancy is unresolved; no deadline is asserted.
 
 ## Merge gates
-M1: P00/P01/P02 與 [平台 preflight](platform-preflight.md) 的資源／通知／歷史查詢門檻（實際串接前完成，可先用 mock 開發）。M2: F01/F03 end-to-end。M3: F01–F22、S01–S07、UI integration（未通過列阻礙與風險）。M4: E01–E04 and the final delivery checklist.
+M1: P00/P01/P02 與 [平台 preflight](platform-preflight.md) 的資源／通知／歷史查詢門檻（實際串接前完成，可先用 mock 開發）。M2: F01/F03 end-to-end。M3: F01–F26、S01–S07、UI integration（未通過列阻礙與風險）。M4: E01–E04 and the final delivery checklist.

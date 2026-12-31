@@ -38,7 +38,7 @@ GAPS = {
     'F17': 'Boundary/clock/sequence-controlled replay',
     'F18': 'Controlled monotonic clock and CREATE/ACK crossing replay',
     'F19': 'A/B-coordinated cold/start/peer restart verification',
-    'F20': 'B-only post-switch fault hook (no documented scenario selects this)',
+    'F20': 'Post-switch fault of the active path (FAULT_B); not automated by this CLI, see docs/development/demo-v3.md',
     'F21': 'Controlled stale, empty, 503 and timestamp-tie evidence on live deployment',
     'F22': 'B adapter replay at matched evaluation times, plus A retained-history evidence',
 }

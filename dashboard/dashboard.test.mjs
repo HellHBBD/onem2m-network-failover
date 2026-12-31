@@ -88,7 +88,11 @@ test('observed route and control outcome remain independent without telemetry', 
   assert.deepEqual(result.telemetry.items, []);
   const unobserved = status({ active_path: null, state_timestamp: null });
   assert.deepEqual((await read({ [STATUS]: unobserved })).status, unobserved);
-  for (const invalid of [status({ control_status: 'SUCCESS' }), status({ control_status: 'PENDING' }),
+  // After a B -> A switch, path A names the command that was applied.
+  const back = status({ last_command_id: 'cmd-2', control_status: 'SUCCESS' });
+  assert.deepEqual((await read({ [STATUS]: back })).status, back);
+  for (const invalid of [status({ control_status: 'SUCCESS' }), status({ active_path: 'B' }),
+    status({ active_path: null, state_timestamp: null, last_command_id: 'cmd' }), status({ control_status: 'PENDING' }),
     status({ state_timestamp: date(1) }), status({ updated_at: date(1) })]) {
     assert.deepEqual(await read({ [STATUS]: invalid }), { problem: 'invalid' });
   }

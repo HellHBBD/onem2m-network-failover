@@ -38,28 +38,34 @@ function isTelemetry(t) {
 function isState(s) {
   return exactKeys(s, ['run_id', 'active_path', 'last_command_id', 'timestamp']) &&
     isId(s.run_id) && isTs(s.timestamp) &&
+    // A run starts on A without a command; afterwards either path names the last applied command.
     ((s.active_path === 'A' && s.last_command_id === null) ||
-     (s.active_path === 'B' && isId(s.last_command_id)));
+     ((s.active_path === 'A' || s.active_path === 'B') && isId(s.last_command_id)));
 }
 
 function isAck(a) {
   return exactKeys(a, ['run_id', 'command_id', 'status', 'active_path', 'message', 'timestamp']) &&
     isId(a.run_id) && isId(a.command_id) && typeof a.message === 'string' && isTs(a.timestamp) &&
-    ((a.status === 'SUCCESS' && a.active_path === 'B') || (a.status === 'FAILED' && a.active_path === 'A'));
+    (a.status === 'SUCCESS' || a.status === 'FAILED') && (a.active_path === 'A' || a.active_path === 'B');
 }
 
 const SCENARIOS = ['NORMAL', 'TRANSIENT', 'PERSISTENT', 'BOTH_BAD', 'STALE_BACKUP', 'LINK_DOWN',
   'RECOVERY', 'ACK_DROP', 'EXECUTION_FAIL', 'ACK_NOTIFY_DROP'];
+// These change only the paths they name; their response says whether anything changed.
+const PATH_OPERATIONS = ['FAULT_A', 'FAULT_B', 'FAULT_ALL', 'RECOVER_A', 'RECOVER_B', 'RECOVER_ALL'];
 
 function isScenarioRequest(b) {
-  return exactKeys(b, ['run_id', 'scenario']) && isId(b.run_id) && SCENARIOS.includes(b.scenario);
+  return exactKeys(b, ['run_id', 'scenario']) && isId(b.run_id) &&
+    (SCENARIOS.includes(b.scenario) || PATH_OPERATIONS.includes(b.scenario));
 }
 
 function isScenarioResponse(b) {
-  return exactKeys(b, ['run_id', 'scenario', 'applied_at']) && isId(b.run_id) &&
-    SCENARIOS.includes(b.scenario) && isTs(b.applied_at);
+  const operation = Boolean(b) && PATH_OPERATIONS.includes(b.scenario);
+  return exactKeys(b, ['run_id', 'scenario', 'applied_at', ...(operation ? ['changed'] : [])]) && isId(b.run_id) &&
+    (operation ? typeof b.changed === 'boolean' : SCENARIOS.includes(b.scenario)) && isTs(b.applied_at);
 }
 
 module.exports = {
   canonical, exactKeys, isId, isTs, isTelemetry, isState, isAck, isScenarioRequest, isScenarioResponse, SCENARIOS,
+  PATH_OPERATIONS,
 };
