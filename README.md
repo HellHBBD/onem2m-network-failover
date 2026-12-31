@@ -94,11 +94,11 @@ in-name (CSEBase)
 
 ### 使用發行檔
 
-向專案團隊取得 `om2m-failover-demo-v3.zip`，核對後解壓：
+向專案團隊取得 `om2m-failover-demo-v4.zip`，核對後解壓。v4 是候選版，尚未在 Windows 上執行；已在 Windows 上確認過的 v3（`om2m-failover-demo-v3.zip`，SHA-256 `c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f`）保留作為備援，操作步驟相同，只需將檔名與容器名稱的 `v4` 換成 `v3`：
 
 ```bash
-echo "c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f  om2m-failover-demo-v3.zip" | sha256sum -c
-unzip om2m-failover-demo-v3.zip && cd om2m-failover-demo-v3
+echo "f05d1f2f47fed792a35112d8cfd2cbc9d0e847da82dbb6ff1c181f5b8d404e38  om2m-failover-demo-v4.zip" | sha256sum -c
+unzip om2m-failover-demo-v4.zip && cd om2m-failover-demo-v4
 sha256sum --strict -c SHA256SUMS
 ./linux/start.sh
 ```
@@ -110,13 +110,13 @@ sha256sum --strict -c SHA256SUMS
 在 repository 根目錄執行；建置時需要網路：
 
 ```bash
-podman build --platform linux/amd64 -t localhost/om2m-failover-demo:3 -f Containerfile .
-podman run -d --name om2m-demo-v3 --pull=never --stop-timeout 60 \
-  -p 127.0.0.1:1880:8000 localhost/om2m-failover-demo:3
-podman exec om2m-demo-v3 demo ready
+podman build --platform linux/amd64 -t localhost/om2m-failover-demo:4 -f Containerfile .
+podman run -d --name om2m-demo-v4 --pull=never --stop-timeout 60 \
+  -p 127.0.0.1:1880:8000 localhost/om2m-failover-demo:4
+podman exec om2m-demo-v4 demo ready
 ```
 
-之後以 `podman exec om2m-demo-v3 demo fault ALL` 等指令操作，以 `podman stop om2m-demo-v3` 停止。發行檔的 `start.sh`、`stop.sh` 與 `start.ps1` 只接受發行映像的 ID，不適用於自行建置的映像。
+之後以 `podman exec om2m-demo-v4 demo fault ALL` 等指令操作，以 `podman stop om2m-demo-v4` 停止。發行檔的 `start.sh`、`stop.sh` 與 `start.ps1` 只接受發行映像的 ID，不適用於自行建置的映像。
 
 ## Windows 容器快速啟動
 
@@ -129,10 +129,10 @@ podman exec om2m-demo-v3 demo ready
 開啟 PowerShell，核對檔案、解除下載標記並解壓：
 
 ```powershell
-(Get-FileHash .\om2m-failover-demo-v3.zip -Algorithm SHA256).Hash -eq "c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f"
-Unblock-File .\om2m-failover-demo-v3.zip
-Expand-Archive .\om2m-failover-demo-v3.zip -DestinationPath .
-cd .\om2m-failover-demo-v3\windows
+(Get-FileHash .\om2m-failover-demo-v4.zip -Algorithm SHA256).Hash -eq "f05d1f2f47fed792a35112d8cfd2cbc9d0e847da82dbb6ff1c181f5b8d404e38"
+Unblock-File .\om2m-failover-demo-v4.zip
+Expand-Archive .\om2m-failover-demo-v4.zip -DestinationPath .
+cd .\om2m-failover-demo-v4\windows
 ```
 
 第一行必須顯示 `True` 才繼續。接著只對**目前這個視窗**允許執行腳本，不變更系統設定：
@@ -174,6 +174,8 @@ python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m devic
   --controller-cmd "node-red --settings controller/settings.js"
 ```
 
+> **與舊版不相容：** Demo v3（`629a869`）與更早版本初始化過的 `runtime/om2m` 不能用於目前版本，`init` 與 `start` 會因 AE-ID 不同而停止，不會修改資料。請先停止服務，將 `runtime/om2m` 與 `config/secrets/platform.env` 移到別處保存，再重新執行 `env` 與 `prepare-cse`。容器每次啟動都建立新的 CSE，不受影響。
+
 出現 `ready: run_id=…` 後開啟 <http://127.0.0.1:1880/>；以 `python scripts/nf.py stop` 停止。預設 `TEST_MODE=false`，不能注入故障；設定方式見[安全與本機設定](docs/development/security-config.md)。只開發 Dashboard 時可使用 [mock API](docs/development/contributor-c.md#dashboard-and-development-mock)。
 
 ## 安全
@@ -192,7 +194,20 @@ python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m devic
 - 連線為明文 HTTP，沒有 TLS。因此本系統只適合在單一主機的隔離環境執行，不可對外開放。
 - `mbs`、`mia`、`enc`、`exc` 在 OM2M 1.4.1 沒有實際效果，只能以 `mni` 限制保留筆數。
 
-W13 安全檢核在較早的 revision `cae2081` 執行：134 項通過、8 項缺口、4 項平台不支援，沒有失敗；未在 Demo v3 重跑。影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
+W13 安全檢核於 2026-12-31 在官方 OM2M 1.4.1 執行，沒有失敗項目。缺口與不支援項目不算通過：
+
+| 結果 | Demo v3（`629a869`） | Demo v4 |
+|---|---:|---:|
+| 通過 | 134 | 163 |
+| 缺口 | 8 | 5 |
+| 平台不支援 | 4 | 4 |
+
+- **已解決的 3 項缺口：** 讀取者原本可從 `telemetry`、`state`、`alarms` 得知 Device 或 Controller 的身分，現在由缺口變為通過。
+- **新增的 26 項檢查：** 確認兩個公開的 AE-ID 沒有任何權限。這是擴大檢查範圍，不是解決了 26 個問題。
+- **剩餘的 5 項缺口：** 讀取者可建立訂閱（Controller 於 `commands` 與 `telemetry`、Viewer 於 `telemetry`，共 3 項）、OM2M 不驗證發送者（1 項）、明文 HTTP（1 項）。
+- **不支援的 4 項：** `mbs`、`mia`、`enc`、`exc`。
+
+影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
 
 ## 實驗方法與結果
 
@@ -228,14 +243,15 @@ node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
 
 | 對象 | 驗證方式 | 結果 |
 |---|---|---|
-| 目前原始碼 | 上述自動測試（Linux） | 238 項 Python、127 項 Node.js 測試與契約檢查通過 |
-| Demo v3 發行檔 | 解壓後於空的 Podman 儲存區執行 `verify.sh`（Linux） | 15/15 通過 |
-| Demo v3 雙向切換 | Notification 與 Polling 模式的實機流程（Linux） | 通過 |
+| 目前原始碼 | 上述自動測試（Linux） | 258 項 Python、127 項 Node.js 測試與契約檢查通過 |
+| Demo v4 發行檔 | 解壓後於空的 Podman 儲存區執行 `verify.sh`（Linux） | 15/15 通過 |
+| Demo v4 雙向切換 | Notification 與 Polling 模式的實機流程（Linux） | 通過 |
 | Demo v3 於 Windows | 使用者在 Windows 10 筆電（WSL 2、Podman）上確認 | 運作正常；沒有另外留存的自動驗收紀錄 |
+| Demo v4 於 Windows | — | **尚未執行** |
 | Windows 腳本 | Linux 上的 PowerShell 7.7.1 | 通過 |
 | 效能實驗 | 40 次試驗 | 只適用於較早的 revision，見上節 |
 
-各項實機檢查見 [Demo v3 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，部分案例在 Windows 會失敗。
+各項實機檢查見 [Demo 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，部分案例在 Windows 會失敗。
 
 ## 已知限制與後續工作
 
@@ -245,7 +261,7 @@ node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
 - 每次啟動展示容器都會建立全新的 CSE，不保留歷史，也不可用於正式實驗。
 - Docker 與 x86_64 以外的架構未測試；從原始碼建置時，Node-RED 的相依套件版本未鎖定。
 
-可能的後續工作：在 CSE 前加入具身分驗證的 TLS 代理、重跑 Demo v3 的安全檢核與效能實驗、支援更多路徑，以及以 Mininet 或真實設備取代模擬路徑。
+可能的後續工作：在 CSE 前加入具身分驗證的 TLS 代理、以目前版本重跑效能實驗、支援更多路徑，以及以 Mininet 或真實設備取代模擬路徑。
 
 ## 專案結構
 

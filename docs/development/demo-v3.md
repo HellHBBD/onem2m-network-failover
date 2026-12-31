@@ -42,7 +42,13 @@ v0.3 每個 run 只允許一次 A→B，切換後 B 異常只告警。40 次比�
 
 **Windows：** 專案擁有者確認映像 3 在一台 Windows 10 筆電（WSL 2、Podman）上運作正常。這是使用者的功能確認，沒有另外留存的自動驗收紀錄，也未記錄所用的 PowerShell 版本。
 
-**未驗證：** Docker、其他 CPU 架構，以及在映像 3 上重跑 W13 安全檢核（最近一次結果屬於較早的 revision，見 [VERIFICATION.md](../../om2m/VERIFICATION.md)）。
+**安全與中斷測試：** 2026-12-31 以映像 3 的同一份原始碼（`629a869`）在主機上直接部署執行，包含 W13 安全檢核、授權矩陣、CSE 與服務中斷，見 [VERIFICATION.md](../../om2m/VERIFICATION.md#結果demo-v3-原始碼)。沒有在容器內重跑。
+
+**未驗證：** Docker 與其他 CPU 架構。
+
+### Demo v4 候選版
+
+v4 的控制行為、契約與介面和 v3 相同，差異只有兩項：Device 以 400 拒絕格式錯誤或不完整的 HTTP 請求；AE 以公開的 AE-ID 註冊，不再等於執行身分。映像 `localhost/om2m-failover-demo:4` 於 2026-12-31 在 Linux 重跑上表的項目：發行 ZIP 的 `linux/verify.sh` 為 15/15（空的 Podman 儲存區），Notification 與 Polling 的完整流程、重複與矛盾 ACK、ACK_DROP、EXECUTION_FAIL、STALE_BACKUP、Dashboard，以及 Linux 上 PowerShell 7.7.1 的腳本流程皆通過。安全結果見 [VERIFICATION.md](../../om2m/VERIFICATION.md#結果demo-v4-原始碼)。**v4 尚未在 Windows 上執行**；檢查步驟見 [container/README.md](../../container/README.md#check-version-4-on-windows)，在完成前以 v3 作為備援。
 
 ## 4. 不變的平台限制
 
