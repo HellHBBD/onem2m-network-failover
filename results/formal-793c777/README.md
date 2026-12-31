@@ -140,7 +140,7 @@ The clock samples of every trial are in the `dataset.json` files. They show no s
 | `verification/` | Scripts and the recalculation output |
 | `SHA256SUMS` | Checksums of all files |
 
-The files come from the sanitized package `onem2m-formal-package-793c777.zip` (SHA-256 `f42f0c70286ae36c8025e44220d6b624db1688ac86f8e4a57b6a24f826e20cd5`). SVG copies of the charts are left out. Two links at the end of `e1/report/report.md` point to `measurements-raw.jsonl` and `analysis-inputs.json`, which are not stored: they repeat the inputs, and `analysis.py` writes them again. This README and `verification/charts.py` were adapted, and `verification/reproduce.py` was added.
+The files come from the sanitized package `onem2m-formal-package-793c777.zip` (SHA-256 `f42f0c70286ae36c8025e44220d6b624db1688ac86f8e4a57b6a24f826e20cd5`). SVG copies of the charts are left out. `e1/report/analysis-inputs.json` was not in that package. It comes from the same analysis run, matches the checksum that `analysis.py` recorded, and only combines `e1/dataset.json` and `e1/evidence/evidence.json`. This README and `verification/charts.py` were adapted, and `verification/reproduce.py` was added.
 
 | File in `charts/` | Shows |
 |---|---|

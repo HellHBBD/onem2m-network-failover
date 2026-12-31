@@ -53,7 +53,7 @@ with TemporaryDirectory() as folder:
     out, e1 = Path(folder), HERE / 'e1'
     tool('analysis.py', '--dataset', e1 / 'dataset.json', '--device', e1 / 'evidence/device.jsonl', '--controller',
          e1 / 'evidence/controller.jsonl', '--evidence', e1 / 'evidence/evidence.json', '--out-dir', out / 'e1')
-    for name in ('trials.json', 'report.md', 'comparison.svg'):
+    for name in ('trials.json', 'report.md', 'comparison.svg', 'measurements-raw.jsonl', 'analysis-inputs.json'):
         check(f'E1 {name}', (out / 'e1' / name).read_bytes() == (e1 / 'report' / name).read_bytes())
     new, stored = load(out / 'e1/aggregate.json'), load(e1 / 'report/aggregate.json')
     new.pop('inputs'), stored.pop('inputs')  # only the name of the dataset file differs
