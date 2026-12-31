@@ -517,8 +517,14 @@ class WriterMessages(unittest.TestCase):
     def test_controller_writers(self):
         script = ("const {createJournal}=require('./controller/lib/journal');"
                   "createJournal({dir: process.argv[1]})('attempt', {});")
-        journal = subprocess.run(['node', '-e', script, os.devnull], cwd=ROOT, capture_output=True, text=True,
-                                 check=True, timeout=30)
+        # A folder below a regular file cannot be created on any system. The null device is no such
+        # file on Windows, where Node.js can create a folder with its name.
+        with TemporaryDirectory() as folder:
+            file = Path(folder) / 'file'
+            file.write_bytes(b'')
+            journal = subprocess.run(['node', '-e', script, str(file)], cwd=ROOT, capture_output=True,
+                                     encoding='utf-8', check=True, timeout=30)
+            self.assertEqual((list(Path(folder).iterdir()), file.read_bytes()), ([file], b''))
         self.assertEqual(self.count(journal.stderr, 'controller', 'HTTP attempt'), 1)
         # The Controller core prints its measurement failure itself; the text is checked in its source.
         source = (ROOT / 'controller' / 'lib' / 'core.js').read_text()
