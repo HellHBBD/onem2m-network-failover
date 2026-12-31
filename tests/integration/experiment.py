@@ -1,4 +1,4 @@
-"""Predeclare 20 paired trials and execute one explicitly selected slot at a time."""
+"""Predeclare 20 paired trials, or a supplementary dataset, and execute one selected slot at a time."""
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
@@ -23,6 +23,16 @@ from deployment import DeploymentError
 
 WINDOW_MS = 60_000
 SCRIPT = 'PERSISTENT'
+# Supplementary datasets: Notification only, fixed operation times after admission, never compared
+# with the paired trials. Each gap is longer than detection (3 samples) + the 5 s deadline + the
+# 3 reconciliation rounds, so one operation never overlaps the control result of the previous one.
+DESIGNS = {
+    'bidirectional': {'trials': 10, 'script': 'A_B_A', 'steps': [
+        {'at_ms': 0, 'scenario': 'FAULT_A'}, {'at_ms': 15_000, 'scenario': 'RECOVER_A'},
+        {'at_ms': 30_000, 'scenario': 'FAULT_B'}, {'at_ms': 45_000, 'scenario': 'RECOVER_B'}]},
+    'blocked-recovery': {'trials': 5, 'script': 'BLOCKED_RECOVERY', 'steps': [
+        {'at_ms': 0, 'scenario': 'FAULT_ALL'}, {'at_ms': 20_000, 'scenario': 'RECOVER_B'}]},
+}
 ATTESTATIONS = ('platform_validation', 'mode_and_subscriptions', 'software_revision',
                 'config_revision', 'environment', 'clock_quality', 'measurement_sources')
 FIXED_FACTORS = ('software_revision', 'config_revision', 'environment')
@@ -75,7 +85,16 @@ class Interrupts:
 interrupts = Interrupts()
 
 
-def plan(experiment_id, kind, *, rehearsal=False):
+def plan(experiment_id, kind, *, rehearsal=False, design=None):
+    if design:
+        chosen = DESIGNS[design]
+        slots = [{'trial_id': f'S{n:02}', 'pair_id': f'S{n:02}', 'order': n, 'condition': 'notification',
+                  'scenario': chosen['script'], 'seed': None} for n in range(1, chosen['trials'] + 1)]
+        return {'experiment_id': experiment_id, 'evidence_kind': 'synthetic' if kind == 'mock' else 'live',
+                'purpose': 'rehearsal' if rehearsal else 'formal',
+                'protocol': {'design': design, 'window_ms': WINDOW_MS, 'warmup_ms': 3000,
+                             'script': chosen['script'], 'steps': chosen['steps']},
+                'schedule': slots, 'trials': [], 'setup_failures': []}
     slots = []
     for pair in range(1, 21):
         conditions = ('polling', 'notification') if pair % 2 else ('notification', 'polling')
@@ -195,6 +214,15 @@ def read_outcome(client, trial):
         trial['command_id'] = status['pending_command_id'] or status['last_command_id']
     except APIError as exc:
         trial['diagnostic_error'] = str(exc)
+    if 'steps' in trial:  # which path carried traffic at each sample, as the Device reported it
+        trial.pop('telemetry_error', None)
+        try:
+            telemetry = client.call('/api/telemetry', query='?limit=600')
+            if telemetry['run_id'] != run_id:
+                raise APIError('Run changed before the telemetry history was read')
+            trial['telemetry'] = telemetry['items']
+        except APIError as exc:
+            trial['telemetry_error'] = str(exc)
     # §5 projects §9 transitions as ACK events; the analysis derives revocations from them.
     requested = now_ms()
     try:
@@ -252,6 +280,9 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
     trial = {**slot, 'run_id': run_id, 'admitted_at_ms': admitted, 'window_end_ms': admitted + window_ms,
              'setup': setup, 'runner_state': 'INTERRUPTED_OR_IN_PROGRESS', 'command_id': None,
              'injection': None, 'injection_dispatch': 'INTENT', 'runner_http_attempts': setup_attempts}
+    steps = dataset['protocol'].get('steps')
+    if steps:
+        trial['steps'] = []  # the acknowledged ones; a missing one shows where the sequence stopped
     if recorder:
         trial.update(deployment=recorder.facts, raw_log_start=recorder.start)
     dataset['trials'].append(trial)
@@ -278,9 +309,17 @@ def execute(client, dataset, path, slot, setup, observe, *, sleep=time.sleep, wi
     try:
         try:
             require_open_window()  # Admission checkpoint may have consumed the window.
-            trial['injection'] = client.inject(run_id, SCRIPT)
-            trial['injection_dispatch'] = 'ACKNOWLEDGED'
-        except APIError as exc:
+            for step in steps or ({'at_ms': 0, 'scenario': SCRIPT},):
+                if step['at_ms']:
+                    sleep(max(0, deadline - window_ms / 1000 + step['at_ms'] / 1000 - time.monotonic()))
+                    trial['injection_dispatch'] = 'INTENT'
+                    checkpoint()
+                trial['injection'] = client.inject(run_id, step['scenario'])
+                trial['injection_dispatch'] = 'ACKNOWLEDGED'
+                if steps:
+                    trial['steps'].append({**step, 'applied_at': trial['injection']['applied_at']})
+                    checkpoint()
+        except APIError as exc:  # any operations after a failed one are not sent
             trial['injection_error'] = str(exc)
             trial['injection_dispatch'] = 'UNCERTAIN' if exc.uncertain else 'NOT_SENT'
         checkpoint()
@@ -310,9 +349,9 @@ def save_trial(dataset, path, trial, recorder):
 
 def load_dataset(args):
     dataset = json.loads(args.dataset.read_text(encoding='utf-8'))
-    declared = plan(dataset['experiment_id'], args.kind)
+    declared = plan(dataset['experiment_id'], args.kind, design=dataset['protocol'].get('design'))
     if any(dataset[key] != declared[key] for key in ('evidence_kind', 'schedule', 'protocol')):
-        raise APIError('Dataset does not match this target kind or paired protocol')
+        raise APIError('Dataset does not match this target kind or its declared protocol')
     if args.kind == 'live' and (dataset.get('purpose') not in ('formal', 'rehearsal')
                                 or not set(deployment.SERVICE_LOGS) <= set(dataset.get('raw_log_mark', ()))):
         raise APIError('Live dataset has no purpose or raw log mark; declare it with this version of plan')
@@ -320,6 +359,8 @@ def load_dataset(args):
 
 
 def select(dataset, number):
+    if number > len(dataset['schedule']):
+        raise APIError(f"This dataset declares only {len(dataset['schedule'])} slots")
     if number != len(dataset['trials']) + 1:
         raise APIError('Select the next unadmitted slot explicitly; admitted slots cannot be rerun')
     if dataset['trials'] and now_ms() < dataset['trials'][-1]['window_end_ms']:
@@ -373,7 +414,7 @@ def one_slot(args, client, dataset, setup_path):
 
 
 def problems(trial):
-    found = [f'{key}: {trial[key]}' for key in ('injection_error', 'diagnostic_error', 'controller_events_error')
+    found = [f'{key}: {trial[key]}' for key in ('injection_error', 'diagnostic_error', 'controller_events_error', 'telemetry_error')
              if trial.get(key)]
     if 'error' in trial.get('deployment_after', {}):
         found.append('deployment after the window: ' + trial['deployment_after']['error'])
@@ -505,6 +546,7 @@ def main():
     declare.add_argument('--experiment-id', required=True)
     declare.add_argument('--kind', choices=('mock', 'live'), required=True)
     declare.add_argument('--rehearsal', action='store_true', help='Label the dataset and every report as a rehearsal')
+    declare.add_argument('--design', choices=DESIGNS, help='A supplementary dataset instead of the 20 pairs')
     declare.add_argument('--dataset', type=Path)
     check = actions.add_parser('check', help='Before a start: official OM2M copy, free ports, no other deployment')
     subs = {}
@@ -530,7 +572,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'plan':
-            dataset = plan(args.experiment_id, args.kind, rehearsal=args.rehearsal)
+            dataset = plan(args.experiment_id, args.kind, rehearsal=args.rehearsal, design=args.design)
             if args.kind == 'live':
                 # Older records stay out of the captures that follow.
                 dataset['raw_log_mark'] = deployment.mark(deployment.raw_paths(args.cse_home.resolve()))

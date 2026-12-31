@@ -347,6 +347,8 @@ def publish(output, artifacts, inputs, regenerate):
 
 def analyze(dataset, device, controller, evidence, output, *, regenerate=False):
     manifest = read_json(dataset)
+    require("design" not in (manifest.get("protocol") or {}),
+            "dataset: a supplementary dataset is analysed by supplementary.py, not with the paired trials")
     trials = manifest_trials(manifest)
     run_index = {trial["run_id"]: trial for trial in trials}
     evidence_data = read_json(evidence) if evidence is not None else {}
