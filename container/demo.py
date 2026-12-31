@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Classroom demo v4: container entry point and helpers.
+"""Classroom demo v5: container entry point and helpers.
 
 Usage: demo serve | ready | status | resources | evidence | reset
        demo fault A|B|ALL
@@ -185,9 +185,33 @@ def settled(status: dict, applied_ms: int, now_ms: int) -> bool:
     good = usable(sample, now_ms)
     if good[active]:
         return control not in ("PENDING", "BLOCKED")
-    if good[OTHER_PATH[active]]:
-        return control == "FAILED"  # otherwise a switch to the other path is still to come
+    if good[OTHER_PATH[active]]:  # a switch is still to come, unless it failed for good
+        return control == "FAILED" and failure_is_final(status["run_id"])
     return control == "BLOCKED"
+
+
+def failure_is_final(run_id: str) -> bool:
+    """Whether the newest command failed and the Controller will not send another one as things are.
+
+    FAILED stays visible until the next command. After a failure the Controller sends one only if a
+    sample since then had a healthy active path or an unusable other path (CONTRACT section 4.3).
+    """
+    answers = [request("GET", path) for path in ("/api/events?limit=200", "/api/telemetry?limit=600")]
+    if any(code != 200 or body["run_id"] != run_id for code, body in answers):
+        return False
+    events, samples = (body["items"] for _, body in answers)
+    commands = [e for e in events if e["type"] == "COMMAND"]
+    if not commands or not any(e["type"] == "ACK" and e["command_id"] == commands[-1]["command_id"]
+                               and e["message"].startswith("CONTROL_RESULT: FAILED") for e in events):
+        return False
+    sent = parse_iso_ms(commands[-1]["timestamp"])
+    for sample in samples:
+        at = parse_iso_ms(sample["timestamp"])
+        if at > sent:
+            good, active = usable(sample, at), sample["active_path"]
+            if good[active] or not good[OTHER_PATH[active]]:
+                return False
+    return True
 
 
 def change_quality(verb: str, target: str) -> int:
@@ -216,6 +240,10 @@ def change_quality(verb: str, target: str) -> int:
     show(status)
     if status["run_id"] != before["run_id"]:
         return error("the run was replaced by another reset")
+    if (status["control_status"] == "FAILED"
+            and usable(status["latest_telemetry"], int(time.time() * 1000))[status["active_path"]]):
+        print("No switch is needed. FAILED is the result of an earlier command.")
+        return 0
     if status["control_status"] in ("UNKNOWN", "FAILED"):
         print({"UNKNOWN": "A command is unresolved, so no further switch is allowed. Use reset.",
                "FAILED": "The latest switch command failed."}[status["control_status"]], file=sys.stderr)

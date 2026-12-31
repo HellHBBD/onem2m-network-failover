@@ -1,7 +1,8 @@
-"""Classroom demo CLI: argument handling, waiting rules and evidence matching (demo v4)."""
+"""Classroom demo CLI: argument handling, waiting rules and evidence matching (demo v5)."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import sys
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -73,7 +74,9 @@ class ArgumentTests(unittest.TestCase):
             self.assertNotIn("secret-token", out + err)
 
     def test_exit_codes(self):
-        cases = ((None, 1), (status("UNKNOWN"), 3), (status("FAILED"), 3), (status("SUCCESS", "B", last="c"), 0))
+        cases = ((None, 1), (status("UNKNOWN"), 3), (status("FAILED", bad="A"), 3),
+                 (status("FAILED", at=int(time.time() * 1000)), 0),  # healthy path: an earlier command's result
+                 (status("SUCCESS", "B", last="c"), 0))
         for result, expected in cases:
             with self.subTest(result=result), patch.object(demo, "wait_status", return_value=result), \
                     patch.object(demo, "test_token", return_value="t"), \
@@ -98,9 +101,53 @@ class SettledTests(unittest.TestCase):
                 (False, status("PENDING", bad="A", at=now)), (False, status("PENDING", "B", "A", at=now)),
                 (False, status(bad="AB", at=now)), (True, status("BLOCKED", bad="AB", at=now)),
                 (False, status("BLOCKED", bad="A", at=now)), (False, status("BLOCKED", at=now)),
-                (True, status("FAILED", bad="A", at=now)), (True, status("UNKNOWN", bad="A", at=now))):
+                (True, status("FAILED", at=now)), (False, status("FAILED", bad="AB", at=now)),
+                (True, status("UNKNOWN", bad="A", at=now)), (True, status("UNKNOWN", at=now))):
             with self.subTest(value=value):
                 self.assertEqual(demo.settled(value, T0 + 500, now), expected)
+
+    def failed(self, events, samples, run_id="run-1"):
+        """settled() for FAILED with an abnormal A, given (type, command, at, result) and (bad paths, at)."""
+        items = [{"type": kind, "command_id": cid, "timestamp": iso_ms(T0 + at),
+                  "message": f"CONTROL_RESULT: {result}"} for kind, cid, at, result in events]
+        history = [{**status(bad=bad, at=T0 + at)["latest_telemetry"], "active_path": "A"} for bad, at in samples]
+        answers = {"/api/events?limit=200": items, "/api/telemetry?limit=600": history}
+        with patch.object(demo, "request", lambda _, path: (200, {"run_id": run_id, "items": answers[path]})):
+            return demo.settled(status("FAILED", bad="A", at=T0 + 9000), T0 + 8500, T0 + 9000)
+
+    def test_failed_counts_only_if_no_new_command_will_follow(self):
+        old = [("COMMAND", "c1", 3000, ""), ("ACK", "c1", 3100, "FAILED")]
+        new = old + [("COMMAND", "c2", 8600, "")]
+        done = new + [("ACK", "c2", 8700, "FAILED (late confirmation)")]
+        bad, recovered = [("A", 2900), ("A", 4000), ("A", 9000)], [("A", 4000), ("", 7000), ("A", 9000)]
+        self.assertTrue(self.failed(old, bad))                 # same conditions: not repeated
+        self.assertFalse(self.failed(old, recovered))          # D-6: recovered, then a new fault
+        self.assertFalse(self.failed(old, [("AB", 5000), ("A", 9000)]))  # the other path was unusable
+        self.assertTrue(self.failed(old, [("", 1000)] + bad))  # healthy only before the command
+        self.assertFalse(self.failed(new, recovered))          # the new command has no result yet
+        self.assertTrue(self.failed(done, recovered))          # the new command failed too
+        self.assertFalse(self.failed([], bad))
+        self.assertFalse(self.failed(old, bad, run_id="run-2"))
+
+    def test_new_fault_after_a_failed_command_waits_for_its_own_result(self):  # D-6
+        now = int(time.time() * 1000)
+        polls = [status("FAILED", at=now - 2000), status("FAILED", bad="A", at=now),
+                 status("PENDING", bad="A", at=now), status("SUCCESS", "B", "A", at=now, last="c2")]
+        events = [{"type": "COMMAND", "command_id": "c1", "timestamp": iso_ms(now - 9000), "message": ""},
+                  {"type": "ACK", "command_id": "c1", "timestamp": iso_ms(now - 8900), "message": "CONTROL_RESULT: FAILED"}]
+        samples = [{**status(at=now - 2000)["latest_telemetry"], "active_path": "A"}]
+
+        def request(method, path, body=None, token=""):
+            if method == "POST":
+                return 200, {"changed": True, "applied_at": iso_ms(now - 1000)}
+            if path == "/api/status":
+                return 200, polls.pop(0)
+            return 200, {"run_id": "run-1", "items": events if "events" in path else samples}
+        with patch.object(demo, "request", request), patch.object(demo, "test_token", return_value="t"), \
+                patch.object(demo.time, "sleep"):
+            code, out, err = run("fault", "A")
+        self.assertEqual((code, err, polls), (0, "", []))
+        self.assertIn("Control : SUCCESS", out)
 
 
 class EvidenceTests(unittest.TestCase):

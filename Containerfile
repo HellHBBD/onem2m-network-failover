@@ -47,7 +47,7 @@ ENV OM2M_JAVA=/opt/java/openjdk/bin/java \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 LABEL org.opencontainers.image.title="oneM2M failover demo" \
-      org.opencontainers.image.version="3"
+      org.opencontainers.image.version="5"
 USER demo
 EXPOSE 8000
 ENTRYPOINT ["demo"]
