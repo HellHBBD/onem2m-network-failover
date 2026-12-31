@@ -46,9 +46,19 @@ v0.3 每個 run 只允許一次 A→B，切換後 B 異常只告警。40 次比�
 
 **未驗證：** Docker 與其他 CPU 架構。
 
-### Demo v4 候選版
+### Demo v4
 
-v4 的控制行為、契約與介面和 v3 相同，差異只有兩項：Device 以 400 拒絕格式錯誤或不完整的 HTTP 請求；AE 以公開的 AE-ID 註冊，不再等於執行身分。映像 `localhost/om2m-failover-demo:4` 於 2026-12-31 在 Linux 重跑上表的項目：發行 ZIP 的 `linux/verify.sh` 為 15/15（空的 Podman 儲存區），Notification 與 Polling 的完整流程、重複與矛盾 ACK、ACK_DROP、EXECUTION_FAIL、STALE_BACKUP、Dashboard，以及 Linux 上 PowerShell 7.7.1 的腳本流程皆通過。安全結果見 [VERIFICATION.md](../../om2m/VERIFICATION.md#結果demo-v4-原始碼)。**v4 尚未在 Windows 上執行**；檢查步驟見 [container/README.md](../../container/README.md#check-version-4-on-windows)，在完成前以 v3 作為備援。
+v4 的控制行為、契約與介面和 v3 相同，差異只有兩項：Device 以 400 拒絕格式錯誤或不完整的 HTTP 請求；AE 以公開的 AE-ID 註冊，不再等於執行身分。映像 `localhost/om2m-failover-demo:4` 於 2026-12-31 在 Linux 重跑上表的項目：發行 ZIP 的 `linux/verify.sh` 為 15/15（空的 Podman 儲存區），Notification 與 Polling 的完整流程、重複與矛盾 ACK、ACK_DROP、EXECUTION_FAIL、STALE_BACKUP、Dashboard，以及 Linux 上 PowerShell 7.7.1 的腳本流程皆通過。安全結果見 [VERIFICATION.md](../../om2m/VERIFICATION.md#結果demo-v4-原始碼)。v4 沒有在 Windows 上執行。
+
+### Demo v5 候選版
+
+v5 修正 v4 審查發現的問題，控制行為與契約不變：
+
+- `demo fault`、`demo recover` 不再把較早命令的 FAILED 當成這次操作的結果。只有在 Controller 依契約 §4.3 不會再嘗試時，FAILED 才是最終結果。目前路徑健康時不需要切換，因此回傳 0，並註明 FAILED 屬於較早的命令；v4 在此情況回傳 3。
+- 請求行沒有送完的連線逾時時，Device 不再記錄例外。
+- 映像的版本標籤更新為 5。
+
+映像 `localhost/om2m-failover-demo:5` 於 2026-12-31 在 Linux 驗證：發行 ZIP 的 `linux/verify.sh` 為 15/15（空的 Podman 儲存區）；兩種模式的完整流程、上述 FAILED 流程、ACK_DROP、EXECUTION_FAIL、STALE_BACKUP、重複與矛盾 ACK、Dashboard，以及 Linux 上 PowerShell 7.7.1 的腳本流程皆通過。**v5 尚未在 Windows 上執行**；檢查步驟見 [container/README.md](../../container/README.md#check-version-5-on-windows)，在完成前以 v3 作為備援。
 
 ## 4. 不變的平台限制
 

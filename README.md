@@ -94,11 +94,11 @@ in-name (CSEBase)
 
 ### 使用發行檔
 
-向專案團隊取得 `om2m-failover-demo-v4.zip`，核對後解壓。v4 是候選版，尚未在 Windows 上執行；已在 Windows 上確認過的 v3（`om2m-failover-demo-v3.zip`，SHA-256 `c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f`）保留作為備援，操作步驟相同，只需將檔名與容器名稱的 `v4` 換成 `v3`：
+向專案團隊取得 `om2m-failover-demo-v5.zip`，核對後解壓。v5 是候選版，尚未在 Windows 上執行；已在 Windows 上確認過的 v3（`om2m-failover-demo-v3.zip`，SHA-256 `c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f`）保留作為備援，操作步驟相同，只需將檔名與容器名稱的 `v5` 換成 `v3`，並使用該版的 SHA-256：
 
 ```bash
-echo "f05d1f2f47fed792a35112d8cfd2cbc9d0e847da82dbb6ff1c181f5b8d404e38  om2m-failover-demo-v4.zip" | sha256sum -c
-unzip om2m-failover-demo-v4.zip && cd om2m-failover-demo-v4
+echo "9645dbe462b3d8f0d6d60787ac476ccde515f9ae67f5f85e1a27cc868869265e  om2m-failover-demo-v5.zip" | sha256sum -c
+unzip om2m-failover-demo-v5.zip && cd om2m-failover-demo-v5
 sha256sum --strict -c SHA256SUMS
 ./linux/start.sh
 ```
@@ -110,13 +110,13 @@ sha256sum --strict -c SHA256SUMS
 在 repository 根目錄執行；建置時需要網路：
 
 ```bash
-podman build --platform linux/amd64 -t localhost/om2m-failover-demo:4 -f Containerfile .
-podman run -d --name om2m-demo-v4 --pull=never --stop-timeout 60 \
-  -p 127.0.0.1:1880:8000 localhost/om2m-failover-demo:4
-podman exec om2m-demo-v4 demo ready
+podman build --platform linux/amd64 -t localhost/om2m-failover-demo:5 -f Containerfile .
+podman run -d --name om2m-demo-v5 --pull=never --stop-timeout 60 \
+  -p 127.0.0.1:1880:8000 localhost/om2m-failover-demo:5
+podman exec om2m-demo-v5 demo ready
 ```
 
-之後以 `podman exec om2m-demo-v4 demo fault ALL` 等指令操作，以 `podman stop om2m-demo-v4` 停止。發行檔的 `start.sh`、`stop.sh` 與 `start.ps1` 只接受發行映像的 ID，不適用於自行建置的映像。
+之後以 `podman exec om2m-demo-v5 demo fault ALL` 等指令操作，以 `podman stop om2m-demo-v5` 停止。發行檔的 `start.sh`、`stop.sh` 與 `start.ps1` 只接受發行映像的 ID，不適用於自行建置的映像。
 
 ## Windows 容器快速啟動
 
@@ -129,10 +129,10 @@ podman exec om2m-demo-v4 demo ready
 開啟 PowerShell，核對檔案、解除下載標記並解壓：
 
 ```powershell
-(Get-FileHash .\om2m-failover-demo-v4.zip -Algorithm SHA256).Hash -eq "f05d1f2f47fed792a35112d8cfd2cbc9d0e847da82dbb6ff1c181f5b8d404e38"
-Unblock-File .\om2m-failover-demo-v4.zip
-Expand-Archive .\om2m-failover-demo-v4.zip -DestinationPath .
-cd .\om2m-failover-demo-v4\windows
+(Get-FileHash .\om2m-failover-demo-v5.zip -Algorithm SHA256).Hash -eq "9645dbe462b3d8f0d6d60787ac476ccde515f9ae67f5f85e1a27cc868869265e"
+Unblock-File .\om2m-failover-demo-v5.zip
+Expand-Archive .\om2m-failover-demo-v5.zip -DestinationPath .
+cd .\om2m-failover-demo-v5\windows
 ```
 
 第一行必須顯示 `True` 才繼續。接著只對**目前這個視窗**允許執行腳本，不變更系統設定：
@@ -207,13 +207,13 @@ W13 安全檢核於 2026-12-31 在官方 OM2M 1.4.1 執行，沒有失敗項目�
 - **剩餘的 5 項缺口：** 讀取者可建立訂閱（Controller 於 `commands` 與 `telemetry`、Viewer 於 `telemetry`，共 3 項）、OM2M 不驗證發送者（1 項）、明文 HTTP（1 項）。
 - **不支援的 4 項：** `mbs`、`mia`、`enc`、`exc`。
 
-影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
+安全檢核沒有在 Demo v5 重跑：v5 只修改 Device 的一則 log 與展示指令的等待判斷，不影響受檢的資源與權限。影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
 
 ## 實驗方法與結果
 
 比較 Controller 取得遙測的兩種方式：每秒查詢 CSE 的 **Polling**，與由 CSE 主動提示的 **Notification**。其餘條件相同，共 20 組配對、40 次試驗；每次使用新的 run，兩種模式交替先執行，每次觀測 60 秒。
 
-> 以下數據來自 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`（契約 v0.3，僅 A→B）與官方 OM2M 1.4.1，**不是 Demo v3 的效能**。
+> 以下數據來自 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`（契約 v0.3，僅 A→B）與官方 OM2M 1.4.1，**不是 Demo v3、v4 或 v5 的效能**。目前版本的正式實驗尚未執行，將另存為獨立的資料集，不與以下數據合併。
 
 | 指標 | Polling | Notification |
 |---|---:|---:|
@@ -243,15 +243,23 @@ node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
 
 | 對象 | 驗證方式 | 結果 |
 |---|---|---|
-| 目前原始碼 | 上述自動測試（Linux） | 258 項 Python、127 項 Node.js 測試與契約檢查通過 |
-| Demo v4 發行檔 | 解壓後於空的 Podman 儲存區執行 `verify.sh`（Linux） | 15/15 通過 |
-| Demo v4 雙向切換 | Notification 與 Polling 模式的實機流程（Linux） | 通過 |
+| 目前原始碼 | 上述自動測試（Linux） | 261 項 Python、127 項 Node.js 測試與契約檢查通過 |
+| Demo v5 發行檔 | 解壓後於空的 Podman 儲存區執行 `verify.sh`（Linux） | 15/15 通過 |
+| Demo v5 雙向切換 | Notification 與 Polling 模式的實機流程（Linux） | 通過 |
 | Demo v3 於 Windows | 使用者在 Windows 10 筆電（WSL 2、Podman）上確認 | 運作正常；沒有另外留存的自動驗收紀錄 |
-| Demo v4 於 Windows | — | **尚未執行** |
+| Demo v4、v5 於 Windows | — | **尚未執行** |
 | Windows 腳本 | Linux 上的 PowerShell 7.7.1 | 通過 |
 | 效能實驗 | 40 次試驗 | 只適用於較早的 revision，見上節 |
 
-各項實機檢查見 [Demo 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，部分案例在 Windows 會失敗。
+各項實機檢查見 [Demo 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，實驗工具也只支援 Linux。
+
+在 Windows 上，組員對 `9e61bae` 執行的結果為 258 項 Python 中 257 項通過，127 項 Node.js 中 126 項通過；後者的 1 項需要 Chromium，不代表 Dashboard 有缺陷。失敗的 `test_controller_writers` 假設 `os.devnull` 是一般檔案，在 Windows 不成立，已改用一般檔案。修改後只在 Linux 執行過，請在 Windows 確認：
+
+```powershell
+python -m unittest discover -s tests/integration -k test_controller_writers
+```
+
+這些測試使用假的 CSE 或假的 `podman`，不能證明容器可在 Windows 上運作。
 
 ## 已知限制與後續工作
 

@@ -2,6 +2,19 @@
 
 專案使用 Eclipse 官方發行的 OM2M 1.4.1；[`evidence/`](evidence/) 只保留該版本的原始輸出（`*-demo-v4` 為 Demo v4，檔名含 commit 者為 Demo v3，其餘為 `cae2081`）。其餘各節是先前以自行編譯或課程 Lab build 進行的測試，保留作為歷史紀錄；Lab build 帶有 Lab 5 講義對 `Notifier.java` 的兩處修改（`1.1.0.20261117-0634` 係由實測行為判斷），因此通知來源身分與訂閱刪除行為和官方發行檔不同。
 
+## 結果（Demo v5 的修正）
+
+日期：2026-12-31；commit `e20aa04`，即映像 `localhost/om2m-failover-demo:5` 內的原始碼；Linux、官方發行的 OM2M 1.4.1。
+
+| 項目 | 結果 |
+|---|---|
+| 沒有送完的請求（完全沒有內容、請求行不完整、標頭不完整） | 10 秒後關閉連線，沒有回應內容，log 沒有例外；之後的請求正常 |
+| `EXECUTION_FAIL` → FAILED → `recover A` → `fault A`（兩種模式） | `fault A` 等到新命令的結果才結束，路徑切換為 B、SUCCESS |
+| 新命令也失敗、條件未變時重複 `fault A`、FAILED 後 BLOCKED 再恢復、UNKNOWN | 分別回報 FAILED（3）、FAILED（3）、BLOCKED 後 SUCCESS、維持 UNKNOWN（3） |
+| 非正式演練 | 一組配對、一次雙向、一次 BLOCKED 恢復皆完整並可由分析工具處理 |
+
+v5 沒有修改 Controller、ACP 或資源設定，因此沒有重跑安全檢核與授權矩陣；下一節的結果仍適用。
+
 ## 結果（Demo v4 原始碼）
 
 - 日期：2026-12-31；執行時的原始碼與 commit `b453018` 相同，也就是映像 `localhost/om2m-failover-demo:4` 內的原始碼；環境與方法同下一節。
@@ -13,7 +26,7 @@
 | W13 安全檢核 | 163 項通過、5 項缺口、4 項平台不支援、6 項資訊，沒有失敗。原始輸出：[security-demo-v4.json](evidence/security-demo-v4.json) |
 | 與 Demo v3 的差異 | 「`pi` 洩漏身分」3 項由缺口變為通過，檢查範圍由 `pi` 擴大為 CNT 及其所有子資源；新增 26 項，確認兩個公開 AE-ID 不能讀寫六個 CNT 或刪除 AE。其餘項目與結果不變 |
 | 授權與格式錯誤矩陣 | 178/178 |
-| Device 的錯誤請求 | 非數字、負數、帶符號、過大的 `Content-Length`、chunked、巢狀過深的 JSON、過長的整數、無法解析的請求行、不完整的 body：皆為 400，沒有未處理的例外；停止傳送的連線約 10 秒後結束。之後同一 run 的切換正常 |
+| Device 的錯誤請求 | 非數字、負數、帶符號、過大的 `Content-Length`、chunked、巢狀過深的 JSON、過長的整數、無法解析的請求行、不完整的 body：皆為 400；停止傳送的連線約 10 秒後結束。例外：請求行沒有送完時，連線同樣會關閉且服務繼續，但 log 會出現 `AttributeError`，已在 Demo v5 修正。之後同一 run 的切換正常 |
 | Notification、Polling | 重播、重複、矛盾 ACK 與 BLOCKED→B→A 各 23/23；CSE 與 Device 中斷（Notification）22/22 |
 | 非正式演練 | 一組配對（兩種模式）、一次雙向、一次 BLOCKED 恢復皆完整並可由分析工具處理 |
 

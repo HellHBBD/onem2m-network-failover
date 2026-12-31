@@ -148,6 +148,7 @@ Node-RED 直接呼叫 CSE 時須注意：
 | Device、Controller、管理工具 → CSE | 身分字串、遙測、命令、ACK、狀態 | 同主機的特權程序可攔截或竄改；僅限 loopback |
 | CSE → Device、Controller 回呼 | 事件內容 | 可被偽造；接收端只當提示並回查 CSE |
 | 啟停工具、Device ↔ Controller | `X-Internal-Token`、run 資料 | token 可被攔截；僅限 loopback |
+| 瀏覽器、測試工具 → Controller | 狀態、`X-Test-Token` | 同上 |
 
 官方發行檔內的 Jetty 可用 `org.eclipse.equinox.http.jetty.https.*` 設定開啟 TLS 1.3，2026-12-31 實測可以連線。專案沒有啟用，因為：
 
@@ -156,7 +157,6 @@ Node-RED 直接呼叫 CSE 時須注意：
 - 每個請求多一次握手（中位數由 0.6 ms 增為 3.4 ms），會改變實驗條件，並須產生、分發與更新憑證。
 
 要求用戶端憑證（mTLS）時，沒有憑證的連線會被拒絕，但測試所用的憑證也未被接受，因此 mTLS 未驗證。若要讓其他主機連線，需要在 CSE 前加入能驗證身分並檢查 `X-M2M-Origin` 的代理。
-| 瀏覽器、測試工具 → Controller | 狀態、`X-Test-Token` | 同上 |
 
 ## 測試
 
