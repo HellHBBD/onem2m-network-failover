@@ -92,8 +92,8 @@ def make_handler(runtime: DeviceRuntime):
         timeout = 10  # seconds without data before a stalled client is dropped
 
         def log_message(self, fmt, *args):  # route through logging, never log headers
-            # Also called for a request line that could not be parsed, before path exists.
-            log.debug("%s %s", self.command, getattr(self, "path", "(malformed request)"))
+            # Also called before command or path exists: for a request line that is malformed or never completed.
+            log.debug("%s %s", getattr(self, "command", None), getattr(self, "path", "(malformed request)"))
 
         def _send(self, status: int, body=None):
             data = b"" if body is None else json.dumps(body).encode("utf-8")

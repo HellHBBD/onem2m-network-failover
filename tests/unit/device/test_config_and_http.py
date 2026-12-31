@@ -212,6 +212,14 @@ class HttpTests(unittest.TestCase):
                 self.assertIn(b"400", self.raw(line + b"\r\n\r\n"))
         self.assert_still_serving()
 
+    def test_incomplete_request_line_is_closed_without_an_error(self):
+        self.httpd.RequestHandlerClass.timeout = 0.3
+        for part in (b"", b"GET /hea", b"GET /healthz HTTP/1.1\r\nHost: x\r\n"):
+            with self.subTest(part), patch.object(self.httpd, "handle_error") as unhandled:
+                self.assertEqual(self.raw(part, finish=False), b"")  # closed after the timeout
+                self.assert_still_serving()
+                unhandled.assert_not_called()
+
     def test_truncated_body_is_not_executed(self):
         called = []
         self.agent.pause = lambda: called.append(1) or {"paused": True}
