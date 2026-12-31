@@ -209,13 +209,89 @@ W13 安全檢核於 2026-12-31 在官方 OM2M 1.4.1 執行，沒有失敗項目�
 - **剩餘的 5 項缺口：** 讀取者可建立訂閱（Controller 於 `commands` 與 `telemetry`、Viewer 於 `telemetry`，共 3 項）、OM2M 不驗證發送者（1 項）、明文 HTTP（1 項）。
 - **不支援的 4 項：** `mbs`、`mia`、`enc`、`exc`。
 
-安全檢核沒有在 Demo v5 重跑：v5 只修改 Device 的一則 log 與展示指令的等待判斷，不影響受檢的資源與權限。影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
+安全檢核沒有在 Demo v5 或正式實驗的 revision `793c777` 重跑：v5 只修改 Device 的一則 log 與展示指令的等待判斷，不影響受檢的資源與權限。影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
 
 ## 實驗方法與結果
 
-比較 Controller 取得遙測的兩種方式：每秒查詢 CSE 的 **Polling**，與由 CSE 主動提示的 **Notification**。其餘條件相同，共 20 組配對、40 次試驗；每次使用新的 run，兩種模式交替先執行，每次觀測 60 秒。
+目前版本（契約 v0.4）的 55 次正式試驗全部納入並完成，沒有失敗、逾時、中斷或重跑，三項驗收指標皆達成。詳細統計、資料與重現方法見 [`results/formal-793c777/`](results/formal-793c777/README.md)。
 
-> 以下數據來自 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`（契約 v0.3，僅 A→B）與官方 OM2M 1.4.1，**不是 Demo v3、v4 或 v5 的效能**。目前版本的正式實驗尚未執行，將另存為獨立的資料集，不與以下數據合併。
+| 資料集 | 內容 | 次數 | 結果 |
+|---|---|---:|---|
+| E1 | Notification 與 Polling 的配對比較，A→B | 20 組、40 次 | 各 20/20 準時確認 |
+| E2 | 雙向切換 A→B→A（Notification） | 10 | 10/10 |
+| E3 | 兩路徑皆故障，修復 B 後切換（Notification） | 5 | 5/5 |
+
+**實驗條件：** revision `793c777fcb5be579635c712f747a1f15fb816ca4`、官方 Eclipse OM2M 1.4.1，在一台 Linux 主機（Intel Core i7-13700K、32 GB RAM）上直接執行，不使用展示容器。每次試驗使用新的 run，觀測 60 秒。
+
+### E1：Notification 與 Polling
+
+兩種模式只差在 Controller 取得遙測的方式：**Polling** 每秒查詢一次 CSE；**Notification** 由 CSE 主動提示，Controller 再回查。命令與 ACK 在兩種模式都使用通知。兩種模式交替先執行。
+
+| 指標 | Polling | Notification |
+|---|---:|---:|
+| 準時確認成功 | 20/20 | 20/20 |
+| 取得遙測，平均 | 824.65 ms | 43.70 ms |
+| 偵測到故障，平均 | 2828.05 ms | 2037.40 ms |
+| 命令到確認，平均 | 25.60 ms | 22.35 ms |
+| 命令到確認，P95 | 29 ms | 26 ms |
+| 故障到確認，平均 | 2854.70 ms | 2060.80 ms |
+| 故障到確認，P95 | 2895 ms | 2069 ms |
+| 每 60 秒的 HTTP 請求 | 255 | 315 |
+
+![E1 每次試驗的延遲](results/formal-793c777/charts/e1-latency.png)
+
+- **延遲：** 在這組條件下，Notification 的平均故障到確認時間短 793.90 ms（約 27.8%）。差距主要來自較早取得遙測；命令到確認的時間相近，因為兩種模式的命令與 ACK 都使用通知。
+- **請求數：** Notification 每次試驗多 60 個請求（約 23.5%）。每筆遙測需要一次通知與一次回查，Polling 只需要一次查詢。這是請求次數，不是傳輸量或頻寬；沒有量測請求大小。
+
+> **延遲差距只適用於這個設定。** 遙測與 Polling 的 1 秒計時器都在 run 開始時啟動，因此每次查詢都固定落在遙測送出後 673–919 ms。相位不同時，差距也會不同，不能將 793.90 ms 當成 Notification 的一般優勢。
+
+### E2：雙向切換
+
+依序為 A 故障、修復 A、B 故障、修復 B，間隔 15 秒。
+
+- 10 次全部成功；A→B 與 B→A 各 10/10 準時確認。
+- 故障到確認的平均時間：A→B 為 2067.3 ms，B→A 為 2064.1 ms。
+- 每次恰有兩個不同的命令；只修復路徑從未觸發切回。
+
+### E3：BLOCKED 與恢復
+
+兩路徑同時故障，20 秒後修復 B。
+
+- 5 次全部通過；兩路徑皆不可用時，沒有送出任何命令。
+- BLOCKED 警報出現在注入故障後 2688–2770 ms。
+- 修復 B 後，5 次 A→B 切換全部成功；修復到確認平均 767.2 ms。
+
+### 驗收結果
+
+| 指標 | 目標 | 實測 | 判定 |
+|---|---|---|---|
+| E01 | Notification 至少 19/20 準時確認 | 20/20 | `TARGET_MET` |
+| E02 | Notification **命令到確認**的 P95 ≤ 3000 ms | 26 ms | `TARGET_MET` |
+| E04 | 配對與實驗清單檢查 | 沒有偏差 | `MANIFEST_CHECKS_MET` |
+
+E2 與 E3 是補充的描述性實驗，契約沒有另訂門檻。驗收規格見[驗收計畫](docs/development/ACCEPTANCE.md#mandatory-comparative-experiment)。
+
+### 重現與證據範圍
+
+在安裝 [requirements-dev.txt](requirements-dev.txt) 的 Python 環境中執行，即可由已去識別化的資料重算統計，並與發布的報告比對：
+
+```bash
+python results/formal-793c777/verification/reproduce.py
+```
+
+- 65 個命令都有相符的 SUCCESS ACK。其中 40 個在事後仍可查到相符的 State；另外 25 筆較早的 State 已因保留上限被淘汰，無法事後核對。
+- 含 OM2M 紀錄檔與資料庫的原始檔案屬機密，未納入 repository。依賴這些檔案的核對列於[證據說明](results/formal-793c777/README.md#what-needs-the-private-raw-records)。
+- 重新量測屬於新的實驗，步驟見[實驗指南](docs/development/contributor-c.md#full-40-trial-experiment)。
+
+### 實驗限制
+
+- 只有單一主機、loopback 連線、兩條模擬路徑與輕負載，不能推論到其他環境或規模。
+- 沒有進行統計顯著性檢定。
+- 試驗期間未開啟 Dashboard 是操作者在設定檔中的聲明，沒有獨立驗證。
+
+### 歷史結果（契約 v0.3）
+
+較早的 40 次試驗在 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` 上執行，當時只支援 A→B。其原始紀錄與分析輸入沒有納入 repository，因此以下數值無法由本 repository 重現。
 
 | 指標 | Polling | Notification |
 |---|---:|---:|
@@ -224,11 +300,7 @@ W13 安全檢核於 2026-12-31 在官方 OM2M 1.4.1 執行，沒有失敗項目�
 | 命令到確認，平均 | 58.6 ms | 55.0 ms |
 | 每 60 秒 HTTP 請求，平均 | 255 | 314.15 |
 
-分析工具對 E01（至少 19 次準時成功）與 E02（確認延遲 P95 ≤ 3 秒）的判定為 `TARGET_MET`，對 E04（配對實驗）為 `MANIFEST_CHECKS_MET`。
-
-在這組試驗中，Notification 的平均故障到確認時間較短約 0.49 秒，HTTP 請求則多約 23%；多出的請求包含通知本身，以及收到通知後的回查。命令送出後的確認時間相近，因為兩種模式的命令與 ACK 都使用通知。
-
-這些數據來自單一主機、模擬路徑與每種模式 20 次試驗，沒有進行統計顯著性檢定，不能推論到其他負載或規模。原始紀錄未納入 repository；方法見[驗收計畫](docs/development/ACCEPTANCE.md#mandatory-comparative-experiment)，重做步驟見[實驗指南](docs/development/contributor-c.md#full-40-trial-experiment)。
+這兩組資料不是版本之間的對照實驗，差異不能解讀為效能改善或退步。
 
 ## 測試與驗證
 
@@ -253,7 +325,7 @@ node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
 | Demo v5 映像於 Docker Engine | Linux、Docker Engine 29.10.2（私有命名空間，非系統服務）執行 `verify.sh` | 兩種映像儲存方式皆 15/15 通過 |
 | Windows 上的 Docker Desktop | — | **尚未測試** |
 | Windows 腳本 | Linux 上的 PowerShell 7.7.1 | 通過 |
-| 效能實驗 | 40 次試驗 | 只適用於較早的 revision，見上節 |
+| 正式實驗（`793c777`） | 55 次試驗（Linux，直接執行） | 全部完成，見[實驗結果](#實驗方法與結果) |
 
 各項實機檢查見 [Demo 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，實驗工具也只支援 Linux。
 
@@ -269,7 +341,7 @@ node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
 - 每次啟動展示容器都會建立全新的 CSE，不保留歷史，也不可用於正式實驗。
 - Windows 上的 Docker Desktop 與 x86_64 以外的架構未測試；從原始碼建置時，Node-RED 的相依套件版本未鎖定。
 
-可能的後續工作：在 CSE 前加入具身分驗證的 TLS 代理、以目前版本重跑效能實驗、支援更多路徑，以及以 Mininet 或真實設備取代模擬路徑。
+可能的後續工作：在 CSE 前加入具身分驗證的 TLS 代理、以隨機的 Polling 相位重做比較、量測傳輸量、支援更多路徑，以及以 Mininet 或真實設備取代模擬路徑。
 
 ## 專案結構
 
@@ -283,7 +355,7 @@ dashboard/       唯讀 Web Dashboard
 container/       展示映像的進入點、說明與發行腳本
 tests/           契約、單元、整合與安全測試，以及實驗與分析工具
 docs/            系統架構；docs/development/ 為契約與開發文件
-results/         實驗結果的預留位置
+results/         正式實驗的資料、報告、圖表與重現工具
 ```
 
 開發規格由[開發文件索引](docs/development/README.md)進入。

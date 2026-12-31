@@ -14,6 +14,7 @@
 | 驗收條件、證據及合併門檻 | [ACCEPTANCE.md](ACCEPTANCE.md) |
 | Demo v3 的差異、已驗證行為與限制 | [demo-v3.md](demo-v3.md) |
 | W18 comparative experiment and final submission | [Paired trials and reporting](ACCEPTANCE.md#mandatory-comparative-experiment); [delivery and demo checklist](ACCEPTANCE.md#final-delivery-and-demo) |
+| Formal experiment results (v0.4, revision `793c777`) | [`results/formal-793c777/`](../../results/formal-793c777/README.md) |
 | 本機設定範例 | [settings.example.json](../../config/settings.example.json)；實際環境由 A 驗證 |
 | 部署邊界、秘密與角色 | [安全與本機設定](security-config.md) |
 | OM2M 版本、已觀測行為與整合門檻 | [OM2M preflight](platform-preflight.md) |
@@ -23,7 +24,7 @@
 
 ## Course context
 
-The local Lab 4 OM2M guide corroborates the Viewer `acop=34` RETRIEVE/DISCOVERY mask and discusses the W13 AE-registration risk. The original W9/W13/W18 and Moodle instructions were not available in the local materials checked; the remaining course requirements are recorded as user-provided context. The submission checklist retains the unresolved presentation-duration and written-report questions. Historical proposal tasks are outside the active plan.
+The local Lab 4 OM2M guide corroborates the Viewer `acop=34` RETRIEVE/DISCOVERY mask and discusses the W13 AE-registration risk. The original W9/W13/W18 and Moodle instructions were not available in the local materials checked; the remaining course requirements are recorded as user-provided context. The project presentation is complete. The submission checklist retains the unresolved written-report question. Historical proposal tasks are outside the active plan.
 
 ## 離線驗證
 

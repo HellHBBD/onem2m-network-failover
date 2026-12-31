@@ -51,7 +51,7 @@ An expired window prevents an unsent injection but does not remove its admitted 
 
 ## Full 40-trial experiment
 
-The formal dataset was recorded at revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` (contract v0.3). Check out that revision to repeat it; a run on a later revision is a new experiment and must not be merged with those results. The runner, the paired plan and `analysis.py` still work with contract v0.4: non-formal pairs on 2026-12-31 were complete in both modes, with one command per trial.
+The current formal datasets (20 pairs, 10 `bidirectional` and 5 `blocked-recovery` trials) were recorded at revision `793c777fcb5be579635c712f747a1f15fb816ca4` (contract v0.4); see [`results/formal-793c777/`](../../results/formal-793c777/README.md). An earlier paired dataset was recorded at `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` (contract v0.3). Any further run is a new experiment, also at the same revision, and must not be merged with either.
 
 Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes. The preparation below, with the history fill and the rehearsal pair, takes about 15 minutes more.
 
@@ -188,7 +188,7 @@ A sequence is `verified` only if every operation was applied, each expected comm
 
 ### Keep the raw records
 
-`runtime/` is not in Git, and the raw records of the earlier formal dataset are not in the repository. Copy each finished dataset with its `.records` folder, evidence and report to durable storage before the checkout is cleaned or removed, and keep a checksum:
+`runtime/` is not in Git, and the raw records of the formal datasets are not in the repository. Copy each finished dataset with its `.records` folder, evidence and report to durable storage before the checkout is cleaned or removed, and keep a checksum:
 
 ```bash
 mkdir -p -m 700 ~/onem2m-formal

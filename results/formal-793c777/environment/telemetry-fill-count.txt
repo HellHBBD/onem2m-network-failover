@@ -1,0 +1,3 @@
+2026-12-31T15:29:11Z
+telemetry instances in the CSE: 600
+telemetry publication attempts: 670

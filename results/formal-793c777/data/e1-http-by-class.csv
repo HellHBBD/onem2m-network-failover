@@ -1,0 +1,9 @@
+http_class,polling_total,polling_per_trial,notification_total,notification_per_trial
+audit_alarm,60.0,3.0,60.0,3.0
+authoritative_retrieval,40.0,2.0,1240.0,62.0
+command_ack_state,80.0,4.0,80.0,4.0
+fault_injection,40.0,2.0,40.0,2.0
+notification_delivery,40.0,2.0,1240.0,62.0
+peer_readiness,2440.0,122.0,2440.0,122.0
+polling_retrieval,1200.0,60.0,0.0,0.0
+telemetry_publication,1200.0,60.0,1200.0,60.0

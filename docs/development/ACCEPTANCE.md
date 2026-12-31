@@ -1,6 +1,6 @@
 # Acceptance plan — v0.4
 
-本表是驗收規格，不記錄結果。Demo v3 修改了 F04、F09、F10、F20 並新增 F23–F26；實際執行過的項目見 [Demo v3](demo-v3.md)。正式 40 次比較實驗依 v0.3 執行，不受這些修改影響。
+本表是驗收規格，不記錄結果。Demo v3 修改了 F04、F09、F10、F20 並新增 F23–F26；實際執行過的項目見 [Demo v3](demo-v3.md)。E01、E02、E04 的正式結果依 v0.4 執行，見 [`results/formal-793c777/`](../../results/formal-793c777/README.md)；較早的 40 次比較實驗依 v0.3 執行，另行保留為歷史結果。
 
 不能將 fixtures 當實測。核心目標來自已確認 Proposal；新增細部規則為團隊建議。
 
@@ -74,7 +74,7 @@ Count actual HTTP send attempts started in each trial's 60-second window across 
 - **Reproducible implementation:** all contributors publish complete project source to GitHub with identifiable individual Git history. Include functional and security verification, explicit platform limitations, the comparative results and raw measurements, and commands to reproduce the deployment, tests and analysis.
 - **Formal root README:** keep the entry point concise and link to formal `docs/` pages as needed. Cover objectives and overview; architecture and oneM2M Resource Tree; applicable specifications, versions/clauses and protocol bindings; repository structure; prerequisites and installation; configuration and usage; security; tests, evaluation and actual results; troubleshooting and known limitations; contributor responsibilities and references. Verify instructions from a clean checkout without committing secrets.
 - **Demo:** prepare a working live demonstration for a presentation of **no more than 10 minutes** pending course clarification. Rehearse an actual integrated run showing injected fault, CSE resources and command/ACK/State agreement, and the real API-backed Dashboard. Record and playback-check a video of that integrated flow as a fallback; fixtures, a mock-only UI and fabricated success are not demo evidence.
-- **Submission:** C coordinates the checklist; all contributors confirm source/history, TA repository access, and GitHub URL submission through Moodle. Submit final slides if a new presentation is produced. Keep a written report planned, with contributions from all three, pending authoritative clarification of its submission requirement. The reported Moodle/W18 presentation-duration and report discrepancy is unresolved; no deadline is asserted.
+- **Submission:** C coordinates the checklist; all contributors confirm source/history, TA repository access, and GitHub URL submission through Moodle. Submit final slides if a new presentation is produced. Keep a written report planned, with contributions from all three, pending authoritative clarification of its submission requirement. The presentation is complete. Whether a written report is required remains unresolved; no deadline is asserted.
 
 ## Merge gates
 M1: P00/P01/P02 與 [平台 preflight](platform-preflight.md) 的資源／通知／歷史查詢門檻（實際串接前完成，可先用 mock 開發）。M2: F01/F03 end-to-end。M3: F01–F26、S01–S07、UI integration（未通過列阻礙與風險）。M4: E01–E04 and the final delivery checklist.

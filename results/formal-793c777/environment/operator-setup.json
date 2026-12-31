@@ -1,0 +1,7 @@
+{
+  "dashboard_refresh_off": true,
+  "platform_validation": "om2m/VERIFICATION.md, official 1.4.1 release; nf.py preflight repeated on this CSE copy without failures",
+  "environment": "one Linux host (i7-13700K, 32 GB RAM), kernel 7.3.9-arch1-1, loopback only, OpenJDK 1.8.0_514, Node-RED 5.0.12 on Node.js 26.15.1, Python 3.14.10, native services",
+  "clock_quality": "one host, NTP synchronised; samples recorded per trial",
+  "measurement_sources": "runtime/measurements and the CSE log"
+}

@@ -2,7 +2,7 @@
 
 本文件與 [開發文件索引](README.md) 列出的介面共同構成待凍結版本。所有欄位名稱及 enum 區分大小寫；機器規格定義資料結構，本文定義跨紀錄及執行語意。
 
-v0.4 將單次 A→B 擴充為同一 run 內可多次執行的雙向、非自動切回控制，並新增逐路徑故障操作。正式比較實驗使用的是 v0.3（revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`）；其結果只描述該版本，不因本次修改而重新解釋。版本差異與驗證狀態見 [Demo v3](demo-v3.md)。
+v0.4 將單次 A→B 擴充為同一 run 內可多次執行的雙向、非自動切回控制，並新增逐路徑故障操作。v0.4 的正式實驗在 revision `793c777` 執行，見 [`results/formal-793c777/`](../../results/formal-793c777/README.md)。較早的 40 次比較實驗使用 v0.3（revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`）；其結果只描述該版本，不因本次修改而重新解釋。版本差異與驗證狀態見 [Demo v3](demo-v3.md)。
 
 ## 1. Scope and environment
 單一 IN-CSE、Device AE（Python）、Controller AE（Node-RED）、Dashboard（原生 Web）。兩條路徑 A/B；初始 A；目前路徑持續異常且另一路徑健康、資料新鮮時切換到另一路徑，A→B 與 B→A 規則相同。原路徑恢復不觸發切回（非 failback）；只有目前路徑再次持續異常才會再切換。此為控制應用模擬，非真實封包路由。暫不做 Mininet、多路徑、AI、跨 CSE 或大型壓測。

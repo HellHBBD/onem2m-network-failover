@@ -4,7 +4,7 @@
 
 ## 1. 原始實作與正式實驗
 
-v0.3 每個 run 只允許一次 A→B，切換後 B 異常只告警。40 次比較實驗（20 Polling、20 Notification）在 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` 上執行，結果只適用於該版本。Demo v3 沒有重跑或重新解釋這些資料，也沒有新的效能數據。
+v0.3 每個 run 只允許一次 A→B，切換後 B 異常只告警。40 次比較實驗（20 Polling、20 Notification）在 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` 上執行，結果只適用於該版本。Demo v3 沒有重跑或重新解釋這些資料。v0.4 的正式實驗另在 revision `793c777` 執行（應用程式與 Demo v5 相同），結果見 [`results/formal-793c777/`](../../results/formal-793c777/README.md)。
 
 ## 2. Demo v3 的擴充
 
