@@ -1,20 +1,283 @@
 # oneM2M-Based Network Monitoring and Automated Failover System
 
-本專題規劃透過 oneM2M 監控兩條模擬網路路徑。當主路徑 A 持續異常且備援路徑 B 可用時，由 Controller 下發切換命令，並以設備 ACK 與回報狀態確認結果。路徑以軟體模擬；設計要求命令與回報透過實際的 CSE 傳送，不修改真實網路路由。
+以 oneM2M 監控兩條模擬網路路徑，並在目前路徑持續異常時自動切換到另一條。遙測、命令、設備 ACK 與狀態都經過真實的 Eclipse OM2M 1.4.1 CSE；Controller 只有在同一命令的 ACK 與設備狀態相符時，才認定切換成功。
 
-## 架構
+「物聯網核心網路技術」課程期末專題。路徑品質由軟體模擬，不會改變真實網路或光網路的路由。
 
-- **Eclipse OM2M IN-CSE**：提供 oneM2M 資源、訂閱通知與存取控制；AE 以 Mca HTTP REST／JSON 溝通。
-- **Python Device Agent**：產生遙測資料，執行合法命令並回報設備狀態。
-- **Node-RED Controller**：接收通知、判斷異常、下發命令並核對執行結果。
-- **HTML/CSS/JavaScript Dashboard**：以唯讀方式呈現 Controller API 的觀測資料與控制結果。
+**快速導覽：** [Linux 啟動](#linux-容器快速啟動)｜[Windows 啟動](#windows-容器快速啟動)｜[展示流程](#展示流程)｜[實驗結果](#實驗方法與結果)｜[測試](#測試與驗證)｜[限制](#已知限制與後續工作)
 
-詳見[系統架構](docs/architecture.md)。
+## 動機與背景
 
-## 專案狀態與驗證
+網路設備的監控與控制常綁定特定廠商的介面。本專題以 oneM2M 的通用資源、訂閱與存取控制串接監控端和被控端，並處理一個常被忽略的問題：**CSE 收下命令，不代表設備已經執行。** 因此控制流程以設備回報的證據收尾，證據不足時標為 UNKNOWN，不假定成功。
 
-Device Agent、Controller、Dashboard 與 OM2M 平台工具皆已實作，並已在官方 OM2M 1.4.1 上完成故障切換的整合測試；完整的功能、安全與效能驗收仍待進行。[離線驗證](docs/development/README.md#離線驗證)檢查契約及合成範例；[平台預檢](docs/development/platform-preflight.md)記錄 OM2M 整合門檻。
+| 來源 | 與本專題的關係 |
+|---|---|
+| 參考論文 [1] | 論文以 Mobius 作為光網路元件的 oneM2M 控制平台，評估遙測匯入與重新設定通知。本專題沿用「以 oneM2M 監控並控制網路設備」的概念，改用 OM2M 與兩條模擬路徑，另加入故障切換與執行結果核對；沒有重現論文的實驗或光網路環境。 |
+| Lab 3 | OM2M 資源樹、HTTP 操作與 Node-RED |
+| Lab 4、5 | 訂閱通知、跨服務處理與 ACP。Lab 5 對 `Notifier.java` 的修改不適用於此處：本專題使用未修改的官方發行檔。 |
+| Lab 8 | 以容器封裝與部署 OM2M |
 
-所有成員使用同一份 Eclipse 官方發行的 OM2M 1.4.1。下載、checksum 核對與啟動步驟見 [om2m/README.md](om2m/README.md#取得-om2m)。
+## 功能
 
-開發規格、分工與驗收方式請見[開發文件索引](docs/development/README.md)。[正式交付清單](docs/development/ACCEPTANCE.md#final-delivery-and-demo)列出實作、實驗及展示證據。
+- 每秒回報兩條路徑的延遲、封包遺失率與連線狀態；目前路徑連續 3 筆異常才判定故障。
+- A→B 與 B→A 雙向切換，規則相同；原路徑恢復後**不會自動切回**。
+- 另一路徑也不可用時標為 BLOCKED，不送命令；它恢復後自動切換。
+- 每個命令有獨立的 Command ID，以 Run ID 與 Command ID 核對 ACK 和狀態。同一 run 可切換多次，但同時最多一個未解命令。
+- 重複命令不會重複執行；舊 run 或較早命令的證據不影響目前結果。
+- 可用 Notification 或 Polling 取得遙測，兩者共用同一套判斷邏輯。
+- 唯讀 Dashboard 顯示目前路徑、健康狀態、遙測圖表與事件歷史。
+- Linux 與 Windows 的容器展示腳本，可注入故障、修復路徑、查詢資源樹及核對證據。
+
+## 系統架構
+
+```mermaid
+flowchart LR
+    D["Device Agent (Python)<br/>模擬路徑 A、B"]
+    C["Eclipse OM2M 1.4.1<br/>IN-CSE"]
+    N["Controller (Node-RED)"]
+    W["Dashboard (瀏覽器)"]
+    D -- "telemetry / state / ACK" --> C
+    C -- "command 通知" --> D
+    C -- "telemetry / ACK 通知" --> N
+    N -- "command / 查詢 state" --> C
+    N -- "唯讀 API" --> W
+```
+
+| 元件 | 責任 |
+|---|---|
+| [OM2M IN-CSE](om2m/README.md) | 儲存資源、傳送通知、執行存取控制。AE 以 Mca 的 HTTP／JSON binding 溝通。 |
+| [Device Agent](device_agent/README.md) | 產生遙測、驗證並執行切換命令，回報狀態與 ACK |
+| [Controller](controller/README.md) | 偵測異常、決定切換、送出命令、核對結果，並提供 Dashboard 與 API |
+| [Dashboard](dashboard/) | 呈現 Controller 的觀測與控制結果，不能下命令 |
+
+設計說明見[系統架構](docs/architecture.md)。
+
+### oneM2M 資源樹
+
+共 2 個 AE、6 個 CNT、3 個 SUB、6 個 ACP。Polling 模式不建立 `sub_controller`，因此為 2 個 SUB。
+
+```text
+in-name (CSEBase)
+├── Network_Device (AE)
+│   ├── telemetry (CNT)          └─ sub_controller (SUB)
+│   ├── commands (CNT)           └─ sub_device (SUB)
+│   ├── acknowledgements (CNT)   └─ sub_ack (SUB)
+│   └── state (CNT)
+├── Network_Controller (AE)
+│   ├── alarms (CNT)
+│   └── audit (CNT)
+└── Network_ACP_<container> × 6 (ACP)
+```
+
+每筆資料是一個 `contentInstance`，內容為符合 [JSON Schema](docs/development/contracts/schemas/) 的 JSON。
+
+### 切換與閉環確認
+
+1. 目前路徑連續 3 筆異常（延遲 ≥ 100 ms、遺失 ≥ 10% 或 DOWN），且量測未超過 3 秒。
+2. 另一路徑健康且資料新鮮時，Controller 建立命令，狀態為 PENDING；否則為 BLOCKED。
+3. Device 核對命令後切換，先發布新狀態，再發布 ACK。
+4. Controller 核對同一命令的 ACK 與狀態：
+
+| 結果 | 意義 |
+|---|---|
+| SUCCESS | ACK 成功，且設備狀態顯示已在目標路徑 |
+| FAILED | 設備回報未切換；條件不變時不重試 |
+| UNKNOWN | 5 秒內證據不足，或證據互相矛盾。取得完整證據或 reset 前不再切換 |
+
+完整規則見[介面契約 v0.4](docs/development/CONTRACT.md)。
+
+## Linux 容器快速啟動
+
+**需求：** x86_64、rootless Podman、Bash、curl、jq、`flock`、`timeout`、`sha256sum`，以及未使用的 1880 port。
+
+映像不在 Git 中，也沒有 GitHub Release。以下兩種方式擇一。
+
+### 使用發行檔
+
+向專案團隊取得 `om2m-failover-demo-v3.zip`，核對後解壓：
+
+```bash
+echo "c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f  om2m-failover-demo-v3.zip" | sha256sum -c
+unzip om2m-failover-demo-v3.zip && cd om2m-failover-demo-v3
+sha256sum --strict -c SHA256SUMS
+./linux/start.sh
+```
+
+出現 `Demo ready.` 後開啟 <http://127.0.0.1:1880/>，保留這個終端機，另開一個執行[展示流程](#展示流程)。按 Ctrl+C 會正常停止服務。`./linux/verify.sh` 可在展示停止時自動執行整套驗收。
+
+### 從原始碼建置
+
+在 repository 根目錄執行；建置時需要網路：
+
+```bash
+podman build --platform linux/amd64 -t localhost/om2m-failover-demo:3 -f Containerfile .
+podman run -d --name om2m-demo-v3 --pull=never --stop-timeout 60 \
+  -p 127.0.0.1:1880:8000 localhost/om2m-failover-demo:3
+podman exec om2m-demo-v3 demo ready
+```
+
+之後以 `podman exec om2m-demo-v3 demo fault ALL` 等指令操作，以 `podman stop om2m-demo-v3` 停止。發行檔的 `start.sh`、`stop.sh` 與 `start.ps1` 只接受發行映像的 ID，不適用於自行建置的映像。
+
+## Windows 容器快速啟動
+
+**需求：**
+
+- 已啟用 WSL 2 與硬體虛擬化。第一次安裝或啟用 WSL 需要系統管理員權限。
+- 已安裝 [Podman](https://github.com/podman-container-tools/podman/releases)，並執行過一次 `podman machine init`。Podman Machine 是在 WSL 2 中執行容器的 Linux 環境；`start.ps1` 會在它未執行時啟動它。
+- 未使用的 1880 port。
+
+開啟 PowerShell，核對檔案、解除下載標記並解壓：
+
+```powershell
+(Get-FileHash .\om2m-failover-demo-v3.zip -Algorithm SHA256).Hash -eq "c31fcfdd5ecae67ba1df693d3568089cf4ddb3d5ca0bba5ba90090c4290a7f2f"
+Unblock-File .\om2m-failover-demo-v3.zip
+Expand-Archive .\om2m-failover-demo-v3.zip -DestinationPath .
+cd .\om2m-failover-demo-v3\windows
+```
+
+第一行必須顯示 `True` 才繼續。接著只對**目前這個視窗**允許執行腳本，不變更系統設定：
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\start.ps1
+```
+
+出現 `Demo ready.` 後會自動開啟 <http://127.0.0.1:1880/>。另開一個 PowerShell，進入同一個 `windows` 資料夾並執行相同的 `Set-ExecutionPolicy`，再進行展示流程。`.\monitor.ps1` 可在第三個視窗顯示即時遙測。
+
+結束時在第一個視窗按 Ctrl+C，或在另一個視窗執行 `.\stop.ps1`；容器與映像會保留，下次可直接 `.\start.ps1`。若公司或學校的群組原則禁止執行腳本，請改用 [container/README.md](container/README.md#run-powershell) 中的 `podman` 指令。
+
+## 展示流程
+
+| 步驟 | Linux | Windows | 預期結果 |
+|---|---|---|---|
+| 新的 run | `./linux/reset.sh` | `.\reset.ps1` | A 使用中、兩路徑健康、IDLE |
+| 查看資源樹 | `./linux/resources.sh` | `.\resources.ps1` | 2 AE、6 CNT、3 SUB、6 ACP |
+| 兩路徑故障 | `./linux/fault.sh ALL` | `.\fault.ps1 ALL` | 留在 A、BLOCKED、沒有命令 |
+| 修復 B | `./linux/recover.sh B` | `.\recover.ps1 B` | 自動 A→B、SUCCESS |
+| 核對第一個命令 | `./linux/evidence.sh` | `.\evidence.ps1` | Command、State、ACK 相符，CONSISTENT |
+| 修復 A | `./linux/recover.sh A` | `.\recover.ps1 A` | 留在 B，不切回 |
+| B 故障 | `./linux/fault.sh B` | `.\fault.ps1 B` | 自動 B→A、SUCCESS |
+| 核對第二個命令 | `./linux/evidence.sh` | `.\evidence.ps1` | 新的 Command ID、同一 Run ID、共 2 個命令 |
+| 修復 B | `./linux/recover.sh B` | `.\recover.ps1 B` | 留在 A |
+
+`status` 隨時顯示目前狀態。結束代碼與疑難排解見[發行說明](container/release/README.md)。
+
+## 本機開發
+
+容器以外的環境需要 Python 3.9 以上、Java 8、Node-RED，以及官方 OM2M 1.4.1；Node.js 與 Node-RED 的已測版本為 26.15.1 與 5.0.12。依 [om2m/README.md](om2m/README.md#取得-om2m) 下載並解壓 OM2M 後，在 repository 根目錄執行：
+
+```bash
+export OM2M_JAVA=/path/to/java8/bin/java   # 預設 java 不是 Java 8 時才需要
+python scripts/nf.py env
+python scripts/nf.py prepare-cse --from ~/om2m-1.4.1/eclipse-om2m-v1-4-1/eclipse-om2m-v1-4-1/in-cse
+python scripts/nf.py start --cse-home runtime/om2m --device-cmd "python -m device_agent" \
+  --controller-cmd "node-red --settings controller/settings.js"
+```
+
+出現 `ready: run_id=…` 後開啟 <http://127.0.0.1:1880/>；以 `python scripts/nf.py stop` 停止。預設 `TEST_MODE=false`，不能注入故障；設定方式見[安全與本機設定](docs/development/security-config.md)。只開發 Dashboard 時可使用 [mock API](docs/development/contributor-c.md#dashboard-and-development-mock)。
+
+## 安全
+
+| 機制 | 內容 |
+|---|---|
+| 最小權限 ACP | 六個 CNT 各有一個 ACP；Device、Controller、Viewer 與管理員使用不同身分 |
+| 隨機身分與 token | 部署時產生，不納入 Git；容器每次啟動重新產生 |
+| 網路邊界 | 服務只綁定 loopback；容器只對外提供 Dashboard 檔案與三個唯讀 API |
+| 回呼不可信 | 通知只當作提示，Controller 與 Device 一律回查 CSE |
+| 測試介面 | 需 `TEST_MODE=true` 與獨立 token，容器的公開 port 無法連到 |
+
+**已驗證的限制：**
+
+- OM2M 不驗證 `X-M2M-Origin` 是否屬於發送者；知道身分字串且能連到 CSE 的程序可以冒用該角色。
+- 連線為明文 HTTP，沒有 TLS。因此本系統只適合在單一主機的隔離環境執行，不可對外開放。
+- `mbs`、`mia`、`enc`、`exc` 在 OM2M 1.4.1 沒有實際效果，只能以 `mni` 限制保留筆數。
+
+W13 安全檢核在較早的 revision `cae2081` 執行：134 項通過、8 項缺口、4 項平台不支援，沒有失敗；未在 Demo v3 重跑。影響與緩解見[已知限制](om2m/README.md#已知限制)與[實測紀錄](om2m/VERIFICATION.md)。
+
+## 實驗方法與結果
+
+比較 Controller 取得遙測的兩種方式：每秒查詢 CSE 的 **Polling**，與由 CSE 主動提示的 **Notification**。其餘條件相同，共 20 組配對、40 次試驗；每次使用新的 run，兩種模式交替先執行，每次觀測 60 秒。
+
+> 以下數據來自 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`（契約 v0.3，僅 A→B）與官方 OM2M 1.4.1，**不是 Demo v3 的效能**。
+
+| 指標 | Polling | Notification |
+|---|---:|---:|
+| 準時確認成功 | 20/20 | 20/20 |
+| 故障到確認，平均 | 2621.5 ms | 2130.4 ms |
+| 命令到確認，平均 | 58.6 ms | 55.0 ms |
+| 每 60 秒 HTTP 請求，平均 | 255 | 314.15 |
+
+分析工具對 E01（至少 19 次準時成功）與 E02（確認延遲 P95 ≤ 3 秒）的判定為 `TARGET_MET`，對 E04（配對實驗）為 `MANIFEST_CHECKS_MET`。
+
+在這組試驗中，Notification 的平均故障到確認時間較短約 0.49 秒，HTTP 請求則多約 23%；多出的請求包含通知本身，以及收到通知後的回查。命令送出後的確認時間相近，因為兩種模式的命令與 ACK 都使用通知。
+
+這些數據來自單一主機、模擬路徑與每種模式 20 次試驗，沒有進行統計顯著性檢定，不能推論到其他負載或規模。原始紀錄未納入 repository；方法見[驗收計畫](docs/development/ACCEPTANCE.md#mandatory-comparative-experiment)，重做步驟見[實驗指南](docs/development/contributor-c.md#full-40-trial-experiment)。
+
+## 測試與驗證
+
+在安裝 [requirements-dev.txt](requirements-dev.txt) 的 Python 環境中，從 repository 根目錄執行：
+
+```bash
+python tests/contract/validate_fixtures.py
+python -m unittest discover -s tests/unit -t .
+python -m unittest discover -s tests/integration
+python -m unittest discover -s tests/security
+python -m unittest discover -s om2m/tests -t .
+node --test tests/unit/controller/*.test.js dashboard/*.test.mjs
+```
+
+| 對象 | 驗證方式 | 結果 |
+|---|---|---|
+| 目前原始碼 | 上述自動測試（Linux） | 238 項 Python、127 項 Node.js 測試與契約檢查通過 |
+| Demo v3 發行檔 | 解壓後於空的 Podman 儲存區執行 `verify.sh`（Linux） | 15/15 通過 |
+| Demo v3 雙向切換 | Notification 與 Polling 模式的實機流程（Linux） | 通過 |
+| Demo v3 於 Windows | 使用者在 Windows 10 筆電（WSL 2、Podman）上確認 | 運作正常；沒有另外留存的自動驗收紀錄 |
+| Windows 腳本 | Linux 上的 PowerShell 7.7.1 | 通過 |
+| 效能實驗 | 40 次試驗 | 只適用於較早的 revision，見上節 |
+
+各項實機檢查見 [Demo v3 驗證紀錄](docs/development/demo-v3.md)。整合測試使用 Linux 的檔案系統功能，部分案例在 Windows 會失敗。
+
+## 已知限制與後續工作
+
+- 只有兩條模擬路徑與單一 CSE；沒有測試多設備、跨 CSE、高負載或長時間運作。
+- 沒有身分驗證與 TLS，見[安全](#安全)。
+- 去重只在程序生命週期內有效；任一服務重啟後須重新啟動並建立新的 run。
+- 每次啟動展示容器都會建立全新的 CSE，不保留歷史，也不可用於正式實驗。
+- Docker 與 x86_64 以外的架構未測試；從原始碼建置時，Node-RED 的相依套件版本未鎖定。
+
+可能的後續工作：在 CSE 前加入具身分驗證的 TLS 代理、重跑 Demo v3 的安全檢核與效能實驗、支援更多路徑，以及以 Mininet 或真實設備取代模擬路徑。
+
+## 專案結構
+
+```text
+om2m/            OM2M 用戶端、資源初始化、預檢與實測紀錄
+scripts/nf.py    環境設定與服務啟停
+config/          設定範例與 ACP 範本
+device_agent/    Device Agent 與路徑模擬
+controller/      Node-RED flow 與控制邏輯
+dashboard/       唯讀 Web Dashboard
+container/       展示映像的進入點、說明與發行腳本
+tests/           契約、單元、整合與安全測試，以及實驗與分析工具
+docs/            系統架構；docs/development/ 為契約與開發文件
+results/         實驗結果的預留位置
+```
+
+開發規格由[開發文件索引](docs/development/README.md)進入。
+
+## 團隊分工
+
+依 Git 紀錄與已合併的 PR 整理：
+
+| 成員（GitHub） | 主要貢獻 | PR |
+|---|---|---|
+| [@kjcurryshen-hub](https://github.com/kjcurryshen-hub) | OM2M 平台、資源與 ACP 初始化、安全檢核、服務啟停 | [#3](https://github.com/HellHBBD/onem2m-network-failover/pull/3)、[#6](https://github.com/HellHBBD/onem2m-network-failover/pull/6) |
+| [@mob-666](https://github.com/mob-666) | Device Agent、Node-RED Controller、單元測試、逾時處理修正 | [#2](https://github.com/HellHBBD/onem2m-network-failover/pull/2)、[#8](https://github.com/HellHBBD/onem2m-network-failover/pull/8) |
+| [@HellHBBD](https://github.com/HellHBBD) | 契約與專案架構、Dashboard、實驗與分析工具、改用官方 OM2M、展示容器與 Demo v3 雙向切換 | [#1](https://github.com/HellHBBD/onem2m-network-failover/pull/1)、[#4](https://github.com/HellHBBD/onem2m-network-failover/pull/4)、[#5](https://github.com/HellHBBD/onem2m-network-failover/pull/5)、[#7](https://github.com/HellHBBD/onem2m-network-failover/pull/7)、[#9](https://github.com/HellHBBD/onem2m-network-failover/pull/9)、[#10](https://github.com/HellHBBD/onem2m-network-failover/pull/10) |
+
+## 參考資料
+
+1. M. Troscia, A. Sgambelluri, F. Paolucci, P. Castoldi, P. Pagano, F. Cugini, "Scalable OneM2M IoT Open-Source Platform Evaluated in an SDN Optical Network Controller Scenario," *Sensors*, vol. 22, no. 2, 431, 2022. <https://doi.org/10.3390/s22020431>
+2. oneM2M, TS-0001 Functional Architecture、TS-0004 Service Layer Core Protocol、TS-0009 HTTP Protocol Binding. <https://www.onem2m.org/technical/published-specifications>
+3. Eclipse OM2M 1.4.1. <https://download.eclipse.org/om2m/releases/1.4.1/eclipse-om2m-v1-4-1.zip>
+4. Node-RED. <https://nodered.org/>
+5. Podman. <https://podman.io/>

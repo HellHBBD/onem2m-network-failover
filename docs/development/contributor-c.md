@@ -1,6 +1,6 @@
 # Dashboard, integration tests and comparative evaluation
 
-This guide uses the [v0.3 candidate](CONTRACT.md), the [public API](contracts/openapi.yaml), and the [acceptance plan](ACCEPTANCE.md). Run the commands from the repository root with Python 3.9+ and the existing development dependencies. On Arch Linux, `uv run --no-project --with-requirements requirements-dev.txt python …` can replace `python …` without changing system Python. Node is only needed for offline JavaScript tests.
+This guide uses the [v0.4 contract](CONTRACT.md), the [public API](contracts/openapi.yaml), and the [acceptance plan](ACCEPTANCE.md). Run the commands from the repository root with Python 3.9+ and the existing development dependencies. On Arch Linux, `uv run --no-project --with-requirements requirements-dev.txt python …` can replace `python …` without changing system Python. Node is only needed for offline JavaScript tests.
 
 ## Dashboard and development mock
 
@@ -50,6 +50,8 @@ Live trials follow the [experiment procedure](#full-40-trial-experiment). The ru
 An expired window prevents an unsent injection but does not remove its admitted slot. The local deadline does not establish when an already-dispatched operation applies remotely. Verify the remote Run before retrying setup after an uncertain reset. An acknowledged injection without a matched sender attempt does not establish a complete request count.
 
 ## Full 40-trial experiment
+
+The formal dataset was recorded at revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` (contract v0.3). Check out that revision to repeat it; a run on a later revision is a new experiment and must not be merged with those results.
 
 Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes. The preparation below, with the history fill and the rehearsal pair, takes about 15 minutes more.
 

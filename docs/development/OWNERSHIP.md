@@ -1,4 +1,4 @@
-# Ownership and workflow — freeze candidate v0.3
+# Ownership and workflow
 
 | Owner | Branch | Definition of done |
 |---|---|---|
@@ -37,4 +37,4 @@ A writes platform setup, supported feature and security documentation; B writes 
 Use the [acceptance gates](ACCEPTANCE.md#merge-gates): platform validation alongside mock development, then live integration, functional and security evidence, comparative evaluation, and final delivery.
 
 ## Freeze and integration
-三人審核 v0.3 候選契約後才凍結。A/B 負責 [平台驗證門檻](platform-preflight.md)；CSE 執行期條件不阻礙以同一介面使用 mock 開發。See the [final delivery checklist](ACCEPTANCE.md#final-delivery-and-demo) for submission evidence and open course questions.
+共用契約目前為 v0.4；它修改了 v0.3 的共用介面，合併前須三位組員核准。A/B 負責 [平台驗證門檻](platform-preflight.md)；CSE 執行期條件不阻礙以同一介面使用 mock 開發。See the [final delivery checklist](ACCEPTANCE.md#final-delivery-and-demo) for submission evidence and open course questions.

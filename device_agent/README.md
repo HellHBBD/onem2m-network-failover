@@ -5,7 +5,7 @@ telemetry, state and ACK through the CSE. Contract references: [CONTRACT §3, §
 
 | Module | Responsibility |
 |---|---|
-| `simulator.py` | A/B quality and the ten §6 scenarios. Fault onset sets `FAULT_INJECTED` on the first affected sample. |
+| `simulator.py` | A/B quality, the ten §6 scenarios and the six path operations. Fault onset sets `FAULT_INJECTED` on the first affected sample. |
 | `agent.py` | Lifecycle barrier (paused → prepare → resume, generation checks, peer probe, 5 s handover), telemetry ticks, command validation, dedup, state-then-ACK order, `ACK_DROP` and `EXECUTION_FAIL`. |
 | `server.py` | `/healthz`, `/notify/commands`, `/internal/run/{prepare,resume,pause}`, `/internal/test/scenario`, plus background loops. |
 | `notifications.py` | Tells a verification request apart from an event. The body is never used as control data. |

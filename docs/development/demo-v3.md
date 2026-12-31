@@ -1,0 +1,52 @@
+# Demo v3：雙向切換
+
+本頁區分四件事：原始實作與正式實驗、Demo v3 的擴充、已實測的行為，以及不變的平台限制。規則以 [CONTRACT.md](CONTRACT.md) 為準。
+
+## 1. 原始實作與正式實驗
+
+v0.3 每個 run 只允許一次 A→B，切換後 B 異常只告警。40 次比較實驗（20 Polling、20 Notification）在 revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` 上執行，結果只適用於該版本。Demo v3 沒有重跑或重新解釋這些資料，也沒有新的效能數據。
+
+## 2. Demo v3 的擴充
+
+| 項目 | v0.3 / 映像 1、2 | v0.4 / 映像 3 |
+|---|---|---|
+| 切換方向 | 只有 A→B | A→B 與 B→A，規則相同；不自動切回 |
+| 每個 run 的命令數 | 至多一個 | 多個，但同時最多一個未解 |
+| 切換後目前路徑異常 | 告警 | 切換；另一路徑不可用則 BLOCKED |
+| 故障操作 | 成組情境 | 另有 `FAULT_*`、`RECOVER_*`（A、B、ALL） |
+| `last_command_id` | B 才有值 | 最近一次成功套用的命令，任一方向 |
+| 展示 CLI | `ready`、`fault`、`reset` | 另有 `status`、`recover`、`resources`、`evidence`；`fault` 須指定路徑 |
+
+不變：oneM2M Resource Tree、ACP、保留上限、1 秒取樣、連續 3 筆、100 ms、10%、3 秒新鮮度、5 秒確認期限、測試授權，以及原有十種情境。
+
+改寫而非刪除的測試，都是原先把單向行為寫成規則的案例：拒絕 B→A 的 schema 反例、「B 異常只告警」、「每 run 一個命令」，以及 mock 的切換後情境。
+
+## 3. 已實測的行為
+
+環境：Linux x86_64、rootless Podman、官方 OM2M 1.4.1、映像 `localhost/om2m-failover-demo:3`。
+
+| 行為 | 方式 | 結果 |
+|---|---|---|
+| ALL 故障→BLOCKED→修復 B→A→B；修復 A 仍為 B；B 故障→B→A；修復 B 仍為 A；兩個不同 Command ID、同一 Run ID | 發行 ZIP 另行解壓，在空的 Podman 儲存區載入映像後執行 `linux/verify.sh`；Notification 與 Polling 另各跑一次相同流程 | 通過 |
+| 兩方向的 Command、State、ACK CIN 相符 | `demo evidence` 讀取 CSE | 通過 |
+| 單一路徑故障與修復、重複要求無紀錄、參數錯誤 | 實機 | 通過 |
+| 重複的 Command CIN 只重送原 ACK；切回 A 後才送達的第一個命令重複與矛盾 ACK 不改變結果，矛盾者記安全稽核 | 直接寫入實際 CSE 的測試 CIN | 通過 |
+| ACK_DROP 後保持 UNKNOWN，B 再故障也不建立命令 | 實機 | 通過 |
+| EXECUTION_FAIL 後不重複嘗試；B 故障再修復後才建立新命令並成功 | 實機 | 通過 |
+| STALE_BACKUP 為 BLOCKED，修復 B 後切換 | 實機 | 通過 |
+| reset、停止後重啟同一容器 | `linux/verify.sh` | 通過 |
+| Dashboard 圖表、路徑與控制結果和 CLI 一致 | Chromium 檢視實機頁面 | 通過 |
+| PowerShell 腳本的完整流程 | Linux 上的 PowerShell 7.7.1 | 通過；不等於 Windows 驗證 |
+
+單元與整合測試涵蓋上述規則及實機不易重現的時序，例如確認期限邊界與證據衝突。
+
+**Windows：** 專案擁有者確認映像 3 在一台 Windows 10 筆電（WSL 2、Podman）上運作正常。這是使用者的功能確認，沒有另外留存的自動驗收紀錄，也未記錄所用的 PowerShell 版本。
+
+**未驗證：** Docker、其他 CPU 架構，以及在映像 3 上重跑 W13 安全檢核（最近一次結果屬於較早的 revision，見 [VERIFICATION.md](../../om2m/VERIFICATION.md)）。
+
+## 4. 不變的平台限制
+
+- 路徑品質為軟體模擬，不改變真實路由。
+- OM2M 1.4.1 的通知與查詢限制見[平台 preflight](platform-preflight.md)。
+- 展示映像使用 `TEST_MODE=true`，每次啟動建立全新的 CSE，不可用於實驗資料。
+- 去重狀態只在單一程序生命週期內有效；重啟即為新 run。
