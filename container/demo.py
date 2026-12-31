@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Classroom demo: container entry point and helpers. Usage: demo serve|ready|fault|reset"""
+"""Classroom demo v3: container entry point and helpers.
+
+Usage: demo serve | ready | status | resources | evidence | reset
+       demo fault A|B|ALL
+       demo recover A|B|ALL
+
+Exit codes: 0 done, 1 not possible, 2 wrong usage, 3 the expected result was not reached.
+"""
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,6 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT)]
 
 import nf  # noqa: E402
+from device_agent.clock import parse_iso_ms  # noqa: E402
+from device_agent.payloads import OTHER_PATH, path_healthy  # noqa: E402
+from om2m.admin import Provisioner  # noqa: E402
+from om2m.client import CONTAINERS, OM2MError, children, unwrap  # noqa: E402
+from om2m.settings import load_identities, load_limits, load_settings  # noqa: E402
 
 CONTROLLER = ("127.0.0.1", 1880)  # the defaults in config/settings.example.json
 FORWARD_PORT = 8000
@@ -106,57 +118,246 @@ def wait_status(accept, timeout: float):
     return None
 
 
-def show(status: dict) -> None:
-    print(f"run={status['run_id']} active_path={status['active_path']} "
-          f"control={status['control_status']}")
+def error(message: str) -> int:
+    print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def environment() -> dict:
+    values = {}
+    nf.load_env_file(nf.DEFAULT_ENV, values)
+    return values  # stays inside the container and is never printed
 
 
 def test_token() -> str:
-    values = {}
-    nf.load_env_file(nf.DEFAULT_ENV, values)
-    return values["TEST_TOKEN"]  # stays inside the container and is never printed
+    return environment()["TEST_TOKEN"]
+
+
+def platform() -> Provisioner:
+    env = environment()
+    return Provisioner(load_settings(env), load_identities(env), load_limits())
+
+
+def usable(sample: dict, now_ms: int) -> dict:
+    """Which paths of a sample are healthy and fresh, by the thresholds of the contract."""
+    s = json.loads((ROOT / "config" / "settings.example.json").read_text(encoding="utf-8"))
+    return {name: path_healthy(path, now_ms, latency_ms=s["latency_threshold_ms"],
+                               loss_pct=s["packet_loss_threshold_pct"], freshness_ms=s["freshness_ms"])
+            for name, path in sample["paths"].items()}
+
+
+def show(status: dict) -> None:
+    sample = status["latest_telemetry"]
+    good = usable(sample, int(time.time() * 1000)) if sample else {}
+    for name in "AB":
+        quality = "no data" if not sample else "healthy" if good[name] else "ABNORMAL"
+        print(f"Path {name}  : {quality}{'  <- active' if name == status['active_path'] else ''}")
+    print(f"Control : {status['control_status']}")
+    print(f"Run     : {status['run_id']}")
+    print(f"Command : {status['last_command_id'] or 'none applied'}")
 
 
 def ready() -> int:
     status = wait_status(lambda s: s["active_path"] and s["latest_telemetry"], 180)
     if not status:
-        print("not ready after 180 s; see the container log: logs om2m-demo", file=sys.stderr)
-        return 1
+        return error("not ready after 180 s; see the container log")
     print("READY")
     show(status)
     return 0
 
 
-def fault() -> int:
-    status = wait_status(lambda s: True, 1)
-    if not status or status["active_path"] != "A" or status["control_status"] != "IDLE":
-        print("not in the normal state; run: demo ready, or demo reset", file=sys.stderr)
-        return 1
-    code, body = request("POST", "/api/test/scenario",
-                         {"run_id": status["run_id"], "scenario": "PERSISTENT"}, test_token())
-    if code != 200:
-        print(f"fault was not accepted (HTTP {code} {body})", file=sys.stderr)
-        return 1
-    print("fault injected on path A")
-    status = wait_status(lambda s: s["control_status"] in ("SUCCESS", "FAILED", "UNKNOWN"), 30)
+def show_status() -> int:
+    status = wait_status(lambda s: s["active_path"] and s["latest_telemetry"], 3)
     if not status:
-        print("no result after 30 s", file=sys.stderr)
-        return 1
+        return error("the demo is not ready")
     show(status)
-    return 0 if status["control_status"] == "SUCCESS" else 1
+    return 0
+
+
+def settled(status: dict, applied_ms: int, now_ms: int) -> bool:
+    """Whether the Controller has finished reacting to a quality change made at applied_ms."""
+    sample = status["latest_telemetry"]
+    if not sample or parse_iso_ms(sample["timestamp"]) <= applied_ms:
+        return False
+    control, active = status["control_status"], status["active_path"]
+    if control == "UNKNOWN":
+        return True
+    good = usable(sample, now_ms)
+    if good[active]:
+        return control not in ("PENDING", "BLOCKED")
+    if good[OTHER_PATH[active]]:
+        return control == "FAILED"  # otherwise a switch to the other path is still to come
+    return control == "BLOCKED"
+
+
+def change_quality(verb: str, target: str) -> int:
+    before = wait_status(lambda s: s["active_path"], 3)
+    if not before:
+        return error("the demo is not ready")
+    code, body = request("POST", "/api/test/scenario",
+                         {"run_id": before["run_id"], "scenario": f"{verb}_{target}"}, test_token())
+    if code != 200:
+        detail = body.get("error", {}).get("message", "no answer")
+        return error(f"the request was not accepted (HTTP {code}: {detail})")
+    where = "both paths" if target == "ALL" else f"path {target}"
+    done = "Fault injected on" if verb == "FAULT" else "Recovered"
+    if not body["changed"]:
+        quality = "abnormal" if verb == "FAULT" else "healthy"
+        print(f"No change: {where} already {quality}.")
+    else:
+        print(f"{done} {where}. Waiting for the reaction...")
+    applied = parse_iso_ms(body["applied_at"])
+    status = wait_status(lambda s: s["run_id"] != before["run_id"]
+                         or settled(s, applied, int(time.time() * 1000)), 30)
+    if not status:
+        print("The system did not settle within 30 s. Current status:", file=sys.stderr)
+        show_status()
+        return 3
+    show(status)
+    if status["run_id"] != before["run_id"]:
+        return error("the run was replaced by another reset")
+    if status["control_status"] in ("UNKNOWN", "FAILED"):
+        print({"UNKNOWN": "A command is unresolved, so no further switch is allowed. Use reset.",
+               "FAILED": "The latest switch command failed."}[status["control_status"]], file=sys.stderr)
+        return 3
+    return 0
 
 
 def reset() -> int:
     code, body = request("POST", "/api/test/reset", {}, test_token())
     if code != 200:
-        print(f"reset failed (HTTP {code} {body}); stop the demo and start it again",
-              file=sys.stderr)
-        return 1
+        detail = body.get("error", {}).get("message", "no answer")
+        return error(f"reset failed (HTTP {code}: {detail}); stop the demo and start it again")
     return ready()
 
 
+def heading(title: str) -> None:
+    print("=" * 64)
+    print(title)
+    print("=" * 64)
+
+
+def resources() -> int:
+    """Read the oneM2M Resource Tree from the CSE. Nothing is written."""
+    p = platform()
+    counts = {"AE": 0, "CNT": 0, "SUB": 0, "ACP": 0}
+    heading("Eclipse OM2M - Live Resource Tree")
+    print("[CSE] " + unwrap(p.admin.get_resource(""), "cb")["rn"])
+    for name in p.aes.values():
+        print("  [AE] " + unwrap(p.admin.get_resource(name), "ae")["rn"])
+        counts["AE"] += 1
+        for path in (p.path(c) for c in CONTAINERS if p.path(c).startswith(name + "/")):
+            cnt = unwrap(p.admin.tree(path), "cnt")
+            print(f"    [CNT] {cnt['rn']}  (CIN={len(children(cnt, 'cin'))}, mni={cnt.get('mni', 'N/A')})")
+            counts["CNT"] += 1
+            for sub in children(cnt, "sub"):
+                print("      [SUB] " + sub["rn"])
+                counts["SUB"] += 1
+    print("Access Control Policies")
+    for container in CONTAINERS:
+        print("  [ACP] " + unwrap(p.admin.get_resource("Network_ACP_" + container), "acp")["rn"])
+        counts["ACP"] += 1
+    print("-" * 64)
+    print("Project resources: " + ", ".join(f"{kind}={n}" for kind, n in counts.items()))
+    print("Source: live CSE RETRIEVE operations")
+    return 0
+
+
+def judge(command: dict, acks: list, states: list) -> tuple:
+    """Return (result, ACK record, State record) for one command from the CSE's own records.
+
+    The rules are those of CONTRACT section 9: same Run ID and Command ID, and a State between
+    the command and its ACK that agrees with the reported outcome.
+    """
+    cmd = command["payload"]
+    mine = [r for r in acks if (r["payload"].get("run_id"), r["payload"].get("command_id"))
+            == (cmd["run_id"], cmd["command_id"])]
+    if not mine:
+        return "UNKNOWN", None, None
+    ack = mine[-1]  # the oldest; a resend repeats the same payload
+    if any(r["payload"] != ack["payload"] for r in mine):
+        return "CONFLICT", ack, None
+    success = ack["payload"]["status"] == "SUCCESS"
+    path = cmd["target_path"] if success else cmd["from_path"]
+    first, last = parse_iso_ms(cmd["issued_at"]), parse_iso_ms(ack["payload"]["timestamp"])
+    for record in states:
+        s = record["payload"]
+        if (s["run_id"] == cmd["run_id"] and s["active_path"] == path == ack["payload"]["active_path"]
+                and (s["last_command_id"] == cmd["command_id"]) == success
+                and first <= parse_iso_ms(s["timestamp"]) <= last):
+            return ack["payload"]["status"], ack, record
+    return "UNKNOWN", ack, None
+
+
+def check(label: str, passed) -> bool:
+    print(f"{label:<34}{'PASS' if passed else 'FAIL'}")
+    return bool(passed)
+
+
+def evidence() -> int:
+    """Match the latest command of this run, in either direction, with its ACK and State in the CSE."""
+    status = wait_status(lambda s: s["active_path"] and s["control_status"] != "PENDING", 8)
+    if not status:
+        return error("the demo is not ready, or a command is still pending")
+    cse = platform().client("CONTROLLER")  # the least privileged role that may read all three
+    acks, states = cse.list_cins("acknowledgements"), cse.list_cins("state")
+    commands = [r for r in cse.list_cins("commands") if r["payload"].get("run_id") == status["run_id"]]
+    commands.sort(key=lambda r: parse_iso_ms(r["payload"]["issued_at"]))
+    heading("oneM2M - Live Control Evidence")
+    print(f"Run ID     : {status['run_id']}")
+    if not commands:
+        print("No switch command was issued in this run.")
+        return 3
+    results = [judge(r, acks, states) for r in commands]
+    command, (result, ack, state) = commands[-1], results[-1]
+    cmd = command["payload"]
+    print(f"\n[COMMAND]  {command['resource_name']}")
+    print(f"Command ID : {cmd['command_id']}")
+    print(f"Direction  : {cmd['from_path']} -> {cmd['target_path']}")
+    print(f"Issued at  : {cmd['issued_at']}")
+    print(f"\n[STATE]    {state['resource_name'] if state else 'no matching State'}")
+    if state:
+        print(f"Command ID : {state['payload']['last_command_id']}")
+        print(f"Path       : {state['payload']['active_path']}")
+        print(f"Timestamp  : {state['payload']['timestamp']}")
+    print(f"\n[ACK]      {ack['resource_name'] if ack else 'no matching ACK'}")
+    if ack:
+        print(f"Command ID : {ack['payload']['command_id']}")
+        print(f"Result     : {ack['payload']['status']}")
+        print(f"Timestamp  : {ack['payload']['timestamp']}")
+    print("\n" + "-" * 64)
+    # judge() accepts only an ACK and a State of this run and command, in time order.
+    verified = all([
+        check("ACK of this run and command", ack),
+        check("ACK SUCCESS", result == "SUCCESS"),
+        check("State matches command, path, time", result == "SUCCESS" and state),
+        check("Controller agrees", status["control_status"] != "UNKNOWN" and cmd["command_id"]
+              == status["last_command_id"] and cmd["target_path"] == status["active_path"]),
+    ])
+    print(f"Evidence: {'CONSISTENT' if verified else 'NOT CONFIRMED'}")
+    print(f"\nCommands in this run: {len(commands)}")
+    for number, (record, row) in enumerate(zip(commands, results), 1):
+        p = record["payload"]
+        print(f"  {number}. {p['from_path']} -> {p['target_path']}  {row[0]}  {p['command_id']}")
+    return 0 if verified else 3
+
+
+def main(arguments: list) -> int:
+    plain = {"serve": serve, "ready": ready, "status": show_status, "resources": resources,
+             "evidence": evidence, "reset": reset}
+    if len(arguments) == 1 and arguments[0] in plain:
+        try:
+            return plain[arguments[0]]()
+        except OM2MError as exc:
+            return error(f"the CSE could not be read ({exc.kind})")
+    if len(arguments) == 2 and arguments[0] in ("fault", "recover") and arguments[1].upper() in ("A", "B", "ALL"):
+        return change_quality(arguments[0].upper(), arguments[1].upper())
+    if arguments[:1] in (["fault"], ["recover"]):
+        print(f"Usage: demo {arguments[0]} A|B|ALL", file=sys.stderr)
+    else:
+        print(__doc__, file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
-    commands = {"serve": serve, "ready": ready, "fault": fault, "reset": reset}
-    if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit(__doc__)
-    sys.exit(commands[sys.argv[1]]())
+    sys.exit(main(sys.argv[1:]))

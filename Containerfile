@@ -46,6 +46,8 @@ RUN ln -s ../lib/node_modules/node-red/red.js /usr/local/bin/node-red \
 ENV OM2M_JAVA=/opt/java/openjdk/bin/java \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+LABEL org.opencontainers.image.title="oneM2M failover demo" \
+      org.opencontainers.image.version="3"
 USER demo
 EXPOSE 8000
 ENTRYPOINT ["demo"]
