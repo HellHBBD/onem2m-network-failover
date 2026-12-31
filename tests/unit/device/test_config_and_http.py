@@ -5,6 +5,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -73,6 +74,9 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(notifications.classify(b'{"m2m:sgn": {"m2m:vrq": true}}'), notifications.VERIFICATION)
         self.assertEqual(notifications.classify(b'{"m2m:sgn": {"nev": {"net": 3}}}'), notifications.EVENT)
         for bad in (b"not json", b"{}", b'{"m2m:sgn": {}}'):
+            with self.assertRaises(ValueError):
+                notifications.classify(bad)
+        for bad in (b"[" * 60_000, b"9" * 5_000, b"\xff"):
             with self.assertRaises(ValueError):
                 notifications.classify(bad)
 
@@ -161,6 +165,68 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/notify/commands", {"m2m:sgn": {"nev": {}}})[0], 200)
         self.assertTrue(self.runtime._hint.is_set())
         self.assertEqual(self.call("POST", "/notify/commands", {"x": 1})[0], 400)
+
+    def raw(self, data, *, finish=True):
+        """Send bytes as they are and return everything the server answers."""
+        with socket.create_connection(self.httpd.server_address, timeout=5) as conn:
+            conn.sendall(data)
+            if finish:
+                conn.shutdown(socket.SHUT_WR)
+            answer = b""
+            while True:
+                part = conn.recv(4096)
+                if not part:
+                    return answer
+                answer += part
+
+    def post(self, path, body, length=None, extra=""):
+        size = len(body) if length is None else length
+        return (f"POST {path} HTTP/1.1\r\nHost: x\r\nX-Internal-Token: internal-secret\r\n{extra}"
+                f"Content-Length: {size}\r\n\r\n").encode() + body
+
+    def assert_still_serving(self):
+        self.assertEqual(self.call("GET", "/healthz")[0], 200)
+        self.assertEqual(self.call("POST", "/internal/run/pause", {}, "internal-secret"),
+                         (200, {"paused": True}))
+
+    def test_malformed_requests_are_client_errors(self):
+        pause = "/internal/run/pause"
+        cases = {"not a number": self.post(pause, b"{}", "abc"), "negative": self.post(pause, b"{}", "-1"),
+                 "sign": self.post(pause, b"{}", "+2"), "underscore": self.post(pause, b"{}" + b" " * 8, "1_0"),
+                 "empty": self.post(pause, b"{}", ""), "very long": self.post(pause, b"{}", "9" * 5000),
+                 "repeated": self.post(pause, b"{}", extra="Content-Length: 2\r\n"),
+                 "too large": self.post(pause, b"x" * 65_537),
+                 "nested": self.post(pause, b"[" * 60_000), "nested notification": self.post("/notify/commands", b"[" * 60_000),
+                 "huge number": self.post("/internal/test/scenario", b"9" * 5_000),
+                 "not UTF-8": self.post(pause, b"\xff"),
+                 "unhashable scenario": self.post("/internal/test/scenario", b'{"run_id":"r","scenario":["NORMAL"]}')}
+        for name, data in cases.items():
+            with self.subTest(name), patch("device_agent.server.log.exception") as unhandled:
+                self.assertIn(b" 400 ", self.raw(data).split(b"\r\n")[0])
+                unhandled.assert_not_called()
+        self.assert_still_serving()
+
+    def test_malformed_request_line_is_answered(self):
+        for line in (b"garbage", b"GET / HTTP/x", b"GET /a b c HTTP/1.1"):
+            with self.subTest(line):
+                self.assertIn(b"400", self.raw(line + b"\r\n\r\n"))
+        self.assert_still_serving()
+
+    def test_truncated_body_is_not_executed(self):
+        called = []
+        self.agent.pause = lambda: called.append(1) or {"paused": True}
+        self.assertIn(b" 400 ", self.raw(self.post("/internal/run/pause", b"{}", 50)))
+        self.assertEqual(called, [])
+
+    def test_stalled_body_is_dropped_while_others_are_served(self):
+        self.httpd.RequestHandlerClass.timeout = 0.5
+        answers = []
+        stalled = threading.Thread(target=lambda: answers.append(
+            self.raw(self.post("/internal/run/pause", b"{}", 50), finish=False)))
+        stalled.start()
+        self.assert_still_serving()
+        stalled.join(4)
+        self.assertIn(b" 400 ", answers[0])
 
 
 if __name__ == "__main__":

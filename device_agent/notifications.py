@@ -15,7 +15,7 @@ def classify(raw: bytes) -> str:
     """Return VERIFICATION or EVENT; raise ValueError for a body that is not a notification."""
     try:
         body = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("notification is not JSON") from exc
     sgn = body.get("m2m:sgn") if isinstance(body, dict) else None
     if not isinstance(sgn, dict):

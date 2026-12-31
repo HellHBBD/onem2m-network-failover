@@ -12,6 +12,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import re
 import threading
 
 from . import errors, notifications
@@ -88,9 +89,11 @@ def make_handler(runtime: DeviceRuntime):
     class Handler(BaseHTTPRequestHandler):
         server_version = "DeviceAgent"
         sys_version = ""
+        timeout = 10  # seconds without data before a stalled client is dropped
 
         def log_message(self, fmt, *args):  # route through logging, never log headers
-            log.debug("%s %s", self.command, self.path)
+            # Also called for a request line that could not be parsed, before path exists.
+            log.debug("%s %s", self.command, getattr(self, "path", "(malformed request)"))
 
         def _send(self, status: int, body=None):
             data = b"" if body is None else json.dumps(body).encode("utf-8")
@@ -102,15 +105,24 @@ def make_handler(runtime: DeviceRuntime):
             self.wfile.write(data)
 
         def _raw_body(self) -> bytes:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length < 0 or length > MAX_BODY:
+            values = self.headers.get_all("Content-Length") or ["0"]
+            if len(values) != 1 or not re.fullmatch(r"[0-9]{1,18}", values[0]):
+                raise errors.invalid("invalid Content-Length")
+            length = int(values[0])
+            if length > MAX_BODY:
                 raise errors.invalid("body too large")
-            return self.rfile.read(length) if length else b""
+            try:
+                raw = self.rfile.read(length)
+            except OSError:  # stalled or reset
+                raw = b""
+            if len(raw) != length:  # never act on part of a request
+                raise errors.invalid("incomplete body")
+            return raw
 
         def _json_body(self, raw: bytes):
             try:
                 return json.loads(raw.decode("utf-8")) if raw else None
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):  # not UTF-8 or JSON, a huge number, or nested too deeply
                 raise errors.invalid("body must be JSON")
 
         def do_GET(self):
