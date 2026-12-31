@@ -11,6 +11,6 @@ if ($Extra -or ($Path -notin "A", "B", "ALL")) {
 }
 
 $Target = $Path.ToUpperInvariant()
-podman exec om2m-demo-v3 demo recover $Target
+podman exec om2m-demo-v4 demo recover $Target
 $ExitCode = $LASTEXITCODE
 exit $ExitCode

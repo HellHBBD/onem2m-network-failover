@@ -1,4 +1,4 @@
-"""Classroom demo CLI: argument handling, waiting rules and evidence matching (demo v3)."""
+"""Classroom demo CLI: argument handling, waiting rules and evidence matching (demo v4)."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import sys

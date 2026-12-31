@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Classroom demo v3: container entry point and helpers.
+"""Classroom demo v4: container entry point and helpers.
 
 Usage: demo serve | ready | status | resources | evidence | reset
        demo fault A|B|ALL

@@ -1,4 +1,4 @@
-podman exec om2m-demo-v3 demo reset
+podman exec om2m-demo-v4 demo reset
 $ExitCode = $LASTEXITCODE
 
 if ($ExitCode -ne 0) {

@@ -63,7 +63,7 @@ normal() {
       .run_id | select(type == "string" and length > 0)' "$1"
 }
 container_run() {
-    timeout -k 2s 10s podman --remote=false container inspect --format '{{.Id}}|{{.State.StartedAt}}' om2m-demo-v3
+    timeout -k 2s 10s podman --remote=false container inspect --format '{{.Id}}|{{.State.StartedAt}}' om2m-demo-v4
 }
 
 # step KEY PATH CONTROL COMMAND-COUNT SCRIPT ARGUMENT

@@ -1,4 +1,4 @@
-podman exec om2m-demo-v3 demo resources
+podman exec om2m-demo-v4 demo resources
 $ExitCode = $LASTEXITCODE
 
 if ($ExitCode -ne 0) {
