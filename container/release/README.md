@@ -1,14 +1,14 @@
-# oneM2M Network Failover Demo v4
+# oneM2M Network Failover Demo v5
 
 Two simulated network paths, A and B, monitored through a real Eclipse OM2M 1.4.1 CSE. When the active path stays abnormal and the other one is usable, the Controller switches to it, **in either direction**. A recovered path never causes a switch back by itself.
 
-Tested on Linux x86_64 with rootless Podman. **Version 4 has not been run on Windows yet**; version 3 was, with the same steps, and remains the fallback. Version 4 uses its own container, `om2m-demo-v4`, so earlier versions stay as they are. Only one version can run at a time, because all of them use port 1880.
+Tested on Linux x86_64 with rootless Podman. **Version 5 has not been run on Windows yet**; version 3 was, with the same steps, and remains the fallback. Version 5 uses its own container, `om2m-demo-v5`, so earlier versions stay as they are. Only one version can run at a time, because all of them use port 1880.
 
-Compared with version 3, the demo looks and works the same. The Device refuses malformed and incomplete HTTP requests, and the CSE no longer shows the identity of the Device or Controller to readers.
+Compared with version 3, the presentation below is the same. The Device refuses malformed and incomplete HTTP requests, the CSE no longer shows the identity of the Device or Controller to readers, and `fault` and `recover` no longer report the FAILED result of an earlier command as their own.
 
 ## Check the files
 
-Extract the ZIP and enter `om2m-failover-demo-v4`.
+Extract the ZIP and enter `om2m-failover-demo-v5`.
 
 - Linux: `sha256sum --strict -c SHA256SUMS`. If the scripts are not executable, run `chmod +x linux/*.sh`.
 - Windows: `start.ps1` checks the image archive before loading it.
@@ -60,7 +60,7 @@ After BLOCKED ends, the Dashboard shows the result of the latest command again, 
 ## If something fails
 
 - Port 1880 in use: stop the other demo version first.
-- `podman logs om2m-demo-v4` shows the services' output.
+- `podman logs om2m-demo-v5` shows the services' output.
 - UNKNOWN means that a command could not be confirmed. No further switch happens in that run; use `reset`.
 - `stop` stops the demo. The container and the image are kept, and every start creates a new CSE and a new run.
 

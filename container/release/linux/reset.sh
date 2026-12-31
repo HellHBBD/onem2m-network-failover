@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-if podman --remote=false exec om2m-demo-v4 demo reset; then
+if podman --remote=false exec om2m-demo-v5 demo reset; then
     printf 'Application reset completed.\n'
 else
     rc=$?

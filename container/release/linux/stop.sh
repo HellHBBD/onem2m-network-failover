@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-name=om2m-demo-v4
-image=b470a53c187d33640641ad75edbcd06121d0c8f31e6618051a8d9637b4621d67
+name=om2m-demo-v5
+image=bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20
 # The foreground manager passes the exact ID and start generation it owns.
 target=${1:-$name}
 generation=${2:-}

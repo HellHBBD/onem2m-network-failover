@@ -4,7 +4,7 @@ set -euo pipefail
 for cmd in podman timeout curl jq; do
     command -v "$cmd" >/dev/null || { printf 'Required command not found: %s\n' "$cmd" >&2; exit 1; }
 done
-name=om2m-demo-v4
+name=om2m-demo-v5
 url=http://127.0.0.1:1880/
 p() { timeout -k 2s 8s podman --remote=false "$@"; }
 state=unverified

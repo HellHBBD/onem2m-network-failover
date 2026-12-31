@@ -1,7 +1,8 @@
-Demo version : 4
-Image        : localhost/om2m-failover-demo:4 (linux/amd64)
-Image ID     : b470a53c187d33640641ad75edbcd06121d0c8f31e6618051a8d9637b4621d67
-Archive      : om2m-failover-demo-v4-amd64.tar.gz
-Archive SHA256: 190bc94dbe69baa249ee9ee49352d8d079d3deca0cbd3c253191ec5c93b2ef72
+Demo version : 5
+Image        : localhost/om2m-failover-demo:5 (linux/amd64)
+Image ID     : bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20
+Archive      : om2m-failover-demo-v5-amd64.tar.gz
+Archive SHA256: 4b13aa347822f19f24934724b9ff3ef253e2567352422800ece434b6b98dd8ba
+Source commit: e20aa041239d0d70f3d05219553a5d700e1de236
 OM2M         : Eclipse OM2M 1.4.1 (official release)
 Status       : candidate; Windows not verified

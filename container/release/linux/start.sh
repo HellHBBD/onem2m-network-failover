@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-name=om2m-demo-v4
-tag=localhost/om2m-failover-demo:4
-image=b470a53c187d33640641ad75edbcd06121d0c8f31e6618051a8d9637b4621d67
-archive=om2m-failover-demo-v4-amd64.tar.gz
-digest=190bc94dbe69baa249ee9ee49352d8d079d3deca0cbd3c253191ec5c93b2ef72
+name=om2m-demo-v5
+tag=localhost/om2m-failover-demo:5
+image=bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20
+archive=om2m-failover-demo-v5-amd64.tar.gz
+digest=4b13aa347822f19f24934724b9ff3ef253e2567352422800ece434b6b98dd8ba
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=${OM2M_DEMO_RELEASE_ROOT:-"$here/.."}
 

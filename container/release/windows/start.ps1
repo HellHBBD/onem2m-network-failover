@@ -1,8 +1,8 @@
-$Container = "om2m-demo-v4"
-$Image = "localhost/om2m-failover-demo:4"
-$ImageId = "b470a53c187d33640641ad75edbcd06121d0c8f31e6618051a8d9637b4621d67"
-$Archive = Join-Path (Split-Path -Parent $PSScriptRoot) "om2m-failover-demo-v4-amd64.tar.gz"
-$ArchiveSha256 = "190bc94dbe69baa249ee9ee49352d8d079d3deca0cbd3c253191ec5c93b2ef72"
+$Container = "om2m-demo-v5"
+$Image = "localhost/om2m-failover-demo:5"
+$ImageId = "bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20"
+$Archive = Join-Path (Split-Path -Parent $PSScriptRoot) "om2m-failover-demo-v5-amd64.tar.gz"
+$ArchiveSha256 = "4b13aa347822f19f24934724b9ff3ef253e2567352422800ece434b6b98dd8ba"
 $Started = $false
 
 try {
