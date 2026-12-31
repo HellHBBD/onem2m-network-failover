@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for cmd in podman timeout curl jq; do
+for cmd in timeout curl jq; do
     command -v "$cmd" >/dev/null || { printf 'Required command not found: %s\n' "$cmd" >&2; exit 1; }
 done
-name=om2m-demo-v5
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=container/release/linux/engine.sh
+. "$here/engine.sh"
 url=http://127.0.0.1:1880/
-p() { timeout -k 2s 8s podman --remote=false "$@"; }
+p() { timeout -k 2s 8s "${engine[@]}" "$@"; }
 state=unverified
-if p container exists "$name"; then
+if has_container "$name"; then
     state=$(p container inspect --format '{{.State.Status}}' "$name") || state=unverified
 elif [[ $? == 1 ]]; then
     state=absent
@@ -17,12 +19,15 @@ printf 'Container %s: %s\n' "$name" "$state"
 
 ready=1
 if [[ $state == running ]]; then
-    if body=$(curl --noproxy '*' -fsS --max-time 3 "${url}api/status") &&
-        summary=$(jq -er 'select((.run_id | type) == "string" and (.active_path == "A" or .active_path == "B")
-          and (.latest_telemetry | type) == "object" and .latest_telemetry.run_id == .run_id) |
-          "run=\(.run_id) active_path=\(.active_path) control=\(.control_status)"' <<<"$body"); then
+    if report=$(p exec "$name" demo status) &&
+        run=$(sed -n 's/^Run  *: \(run-[0-9a-f-]*\)$/\1/p' <<<"$report") && [[ -n $run ]] &&
+        reply=$(curl --noproxy '*' -sS --max-time 3 -w $'\n%{http_code}' "${url}api/status") &&
+        [[ ${reply##*$'\n'} == 200 ]] &&
+        summary=$(jq -er --arg run "$run" 'select(.run_id == $run and (.active_path == "A" or .active_path == "B")
+          and (.latest_telemetry | type) == "object" and .latest_telemetry.run_id == $run) |
+          "run=\(.run_id) active_path=\(.active_path) control=\(.control_status)"' <<<"${reply%$'\n'*}"); then
         printf 'Application: READY (%s)\n' "$summary"
-        p exec "$name" demo status || :
+        printf '%s\n' "$report"
         ready=0
     else
         printf 'Application: not ready or could not be verified\n'

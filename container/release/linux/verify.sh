@@ -2,12 +2,14 @@
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=container/release/linux/engine.sh
+. "$here/engine.sh"
 url=http://127.0.0.1:1880/api
-for cmd in podman jq curl timeout; do
+for cmd in jq curl timeout; do
     command -v "$cmd" >/dev/null || { printf 'Required command not found: %s\n' "$cmd" >&2; exit 1; }
 done
 report=$(mktemp -d "${TMPDIR:-/tmp}/om2m-demo-verify.XXXXXXXX")
-printf 'Evidence directory: %s\n' "$report"
+printf 'Engine: %s\nEvidence directory: %s\n' "$("${engine[@]}" --version)" "$report"
 checks=(initial usage fault-all recover-b evidence-a-to-b recover-a fault-b evidence-b-to-a recover-b-again
         history repeat resources reset restart shutdown)
 declare -A results
@@ -63,7 +65,7 @@ normal() {
       .run_id | select(type == "string" and length > 0)' "$1"
 }
 container_run() {
-    timeout -k 2s 10s podman --remote=false container inspect --format '{{.Id}}|{{.State.StartedAt}}' om2m-demo-v5
+    timeout -k 2s 10s "${engine[@]}" container inspect --format '{{.Id}}|{{.State.StartedAt}}' "$name"
 }
 
 # step KEY PATH CONTROL COMMAND-COUNT SCRIPT ARGUMENT
@@ -171,7 +173,7 @@ else
     record restart FAIL 'Could not establish a new start and clean run on the same container.'
 fi
 if stop_manager &&
-    state=$(timeout -k 2s 10s podman --remote=false container inspect --format '{{.State.Status}}' "${second%%|*}") &&
+    state=$(timeout -k 2s 10s "${engine[@]}" container inspect --format '{{.State.Status}}' "${second%%|*}") &&
     [[ $state == exited || $state == stopped ]]; then
     record shutdown PASS 'Manager stopped the demo and retained the container.'
 else

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-name=om2m-demo-v5
-image=bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=container/release/linux/engine.sh
+. "$here/engine.sh"
 # The foreground manager passes the exact ID and start generation it owns.
 target=${1:-$name}
 generation=${2:-}
-p() { timeout -k 5s 70s podman --remote=false "$@"; }
-if p container exists "$target"; then
+p() { timeout -k 5s 70s "${engine[@]}" "$@"; }
+if has_container "$target"; then
     inspect=$(p container inspect --format '{{.Id}}|{{.Name}}|{{.Image}}|{{.State.Status}}|{{.State.StartedAt}}' "$target")
 else
     rc=$?
@@ -16,7 +17,11 @@ else
     exit 0
 fi
 IFS='|' read -r id actual_name actual_image state started <<<"$inspect"
-if [[ ${actual_name#/} != "$name" || ${actual_image#sha256:} != "$image" ]]; then
+expected=$image
+if [[ ${engine[0]} == docker ]]; then  # its image ID depends on the image store
+    expected=$(p image inspect --format '{{.Id}}' "$tag") || expected='sha256:unknown'
+fi
+if [[ ${actual_name#/} != "$name" || ${actual_image#sha256:} != "${expected#sha256:}" ]]; then
     printf 'Refusing to stop an incompatible container: %s\n' "$target" >&2
     exit 1
 fi
@@ -29,6 +34,6 @@ case $state in
         printf '%s is already stopped; nothing to do.\n' "$name" ;;
     *)
         printf 'Stopping %s (60-second graceful timeout)...\n' "$name"
-        p stop --ignore --time 60 "$id" >/dev/null
+        p stop -t 60 "$id" >/dev/null
         printf 'Stopped %s; container and image retained.\n' "$name" ;;
 esac

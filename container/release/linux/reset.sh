@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-if podman --remote=false exec om2m-demo-v5 demo reset; then
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=container/release/linux/engine.sh
+. "$here/engine.sh"
+if "${engine[@]}" exec "$name" demo reset; then
     printf 'Application reset completed.\n'
 else
     rc=$?

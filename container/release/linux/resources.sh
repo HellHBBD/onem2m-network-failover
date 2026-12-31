@@ -1,2 +1,5 @@
 #!/usr/bin/env bash
-exec podman --remote=false exec om2m-demo-v5 demo resources
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=container/release/linux/engine.sh
+. "$here/engine.sh"
+exec "${engine[@]}" exec "$name" demo resources

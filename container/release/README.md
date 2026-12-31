@@ -1,36 +1,43 @@
-# oneM2M Network Failover Demo v5
+# oneM2M Network Failover Demo v5.1
+
+Deployment package 5.1 with the application image of version 5. The image is the same as in package 5; the scripts are newer.
 
 Two simulated network paths, A and B, monitored through a real Eclipse OM2M 1.4.1 CSE. When the active path stays abnormal and the other one is usable, the Controller switches to it, **in either direction**. A recovered path never causes a switch back by itself.
 
-Tested on Linux x86_64 with rootless Podman. **Version 5 has not been run on Windows yet**; version 3 was, with the same steps, and remains the fallback. Version 5 uses its own container, `om2m-demo-v5`, so earlier versions stay as they are. Only one version can run at a time, because all of them use port 1880.
+Tested on Linux x86-64 with rootless Podman and with Docker Engine, and on Windows 10 with Podman and WSL 2. **Docker Desktop on Windows has not been tested.** Version 3 remains the fallback. Version 5 uses its own container, `om2m-demo-v5`, and only one demo can run at a time because they share port 1880.
 
 Compared with version 3, the presentation below is the same. The Device refuses malformed and incomplete HTTP requests, the CSE no longer shows the identity of the Device or Controller to readers, and `fault` and `recover` no longer report the FAILED result of an earlier command as their own.
 
 ## Check the files
 
-Extract the ZIP and enter `om2m-failover-demo-v5`.
+Extract the ZIP and enter `om2m-failover-demo-v5.1`.
 
 - Linux: `sha256sum --strict -c SHA256SUMS`. If the scripts are not executable, run `chmod +x linux/*.sh`.
 - Windows: `start.ps1` checks the image archive before loading it.
 
-The demo works offline. No command asks for or prints a token.
+The scripts can reuse the locally loaded image without pulling it; the Dashboard uses loopback. No command asks for or prints a token.
 
 ## Windows (PowerShell)
 
-You need Podman with an initialised Podman Machine. Run once per PowerShell window, so that Windows allows the downloaded scripts in that window only:
+You need Podman with an initialised Podman Machine; these scripts do not support Docker. Verify the ZIP digest before unblocking a downloaded copy if needed, and follow your local PowerShell policy.
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
 cd .\windows
 ```
 
-**Window 1:** `.\start.ps1`. Wait for `Demo ready.`; the Dashboard opens at <http://127.0.0.1:1880/>. Ctrl+C stops the demo.
+**Window 1:** `.\start.ps1`. Wait for `Demo ready.`; the launcher checks the Windows Dashboard at <http://127.0.0.1:1880/> and verifies that it shows the current container's Run ID before opening it.
 
-**Window 2:** the commands in the next table. `.\monitor.ps1` shows live telemetry and events in a third window.
+**Window 2:** the commands in the next table. `.\monitor.ps1` shows live telemetry and events in a third window. To shut down, use `.\stop.ps1`.
 
 ## Linux
 
-You need Podman, Bash, curl, jq, flock, timeout and sha256sum. **Terminal 1:** `./linux/start.sh`; wait for `Demo ready.`. Ctrl+C stops the demo. **Terminal 2:** the commands below.
+You need Podman or Docker Engine, and Bash, curl, jq, flock, timeout and sha256sum. **Terminal 1:** `./linux/start.sh`; wait for `Demo ready.`. Ctrl+C stops the demo. **Terminal 2:** the commands below.
+
+The scripts use Podman. To use Docker Engine instead, run this first in **every** terminal; your account must be allowed to use Docker:
+
+```bash
+export OM2M_DEMO_ENGINE=docker
+```
 
 ## Presentation
 
@@ -59,8 +66,8 @@ After BLOCKED ends, the Dashboard shows the result of the latest command again, 
 
 ## If something fails
 
-- Port 1880 in use: stop the other demo version first.
-- `podman logs om2m-demo-v5` shows the services' output.
+- Port 1880 in use: identify the listener. If it is another demo, stop that demo before retrying. The launcher leaves existing listeners alone.
+- `podman logs om2m-demo-v5` (or `docker logs om2m-demo-v5`) shows the services' output.
 - UNKNOWN means that a command could not be confirmed. No further switch happens in that run; use `reset`.
 - `stop` stops the demo. The container and the image are kept, and every start creates a new CSE and a new run.
 
