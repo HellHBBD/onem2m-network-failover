@@ -4,9 +4,9 @@ Node-RED hosts the HTTP endpoints. All decision logic lives in plain CommonJS mo
 
 | Module | Responsibility |
 |---|---|
-| `lib/detector.js` | §4.1–4.2: freshness, dedup, ordering and gaps, three consecutive abnormal A samples, `FAULT_DETECTED` transitions. |
-| `lib/reconciler.js` | §9: ACK + State evidence, the 5 s monotonic deadline, late results, conflicts and revocation. |
-| `lib/core.js` | §8 coordinator (start, test reset, pause, peer probe); the shared telemetry pipeline for Notification and Polling; §4.3 decisions (IDLE, BLOCKED, PENDING); command issue; post-timeout reconciliation rounds; Dashboard snapshot. |
+| `lib/detector.js` | §4.1–4.2: freshness, dedup, ordering and gaps, three consecutive abnormal samples of the active path, `FAULT_DETECTED` transitions. |
+| `lib/reconciler.js` | §9, one instance per command, either direction: ACK + State evidence, the 5 s monotonic deadline, late results, conflicts and revocation. |
+| `lib/core.js` | §8 coordinator (start, test reset, pause, peer probe); the shared telemetry pipeline for Notification and Polling; §4.3 decisions (one unresolved command at a time, BLOCKED, retry after FAILED); command issue; evidence of earlier commands; post-timeout reconciliation rounds; Dashboard snapshot. |
 | `lib/api.js` | Dashboard API, Test API (OpenAPI validation order), internal lifecycle API and notification callbacks. |
 | `lib/events.js` | §5 event projection and telemetry history. |
 | `lib/om2m-cse.js` | OM2M 1.4.1 HTTP binding: `createCin`, `getLatest`, `listCins`. Follows the wire behaviour A verified in `om2m/`; each call has a 5 s limit. |

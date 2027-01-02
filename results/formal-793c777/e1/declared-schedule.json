@@ -1,0 +1,368 @@
+{
+  "experiment_id": "formal-793c777-paired",
+  "evidence_kind": "live",
+  "purpose": "formal",
+  "protocol": {
+    "window_ms": 60000,
+    "warmup_ms": 3000,
+    "script": "PERSISTENT"
+  },
+  "schedule": [
+    {
+      "trial_id": "T01",
+      "pair_id": "P01",
+      "order": 1,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T02",
+      "pair_id": "P01",
+      "order": 2,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T03",
+      "pair_id": "P02",
+      "order": 3,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T04",
+      "pair_id": "P02",
+      "order": 4,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T05",
+      "pair_id": "P03",
+      "order": 5,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T06",
+      "pair_id": "P03",
+      "order": 6,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T07",
+      "pair_id": "P04",
+      "order": 7,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T08",
+      "pair_id": "P04",
+      "order": 8,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T09",
+      "pair_id": "P05",
+      "order": 9,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T10",
+      "pair_id": "P05",
+      "order": 10,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T11",
+      "pair_id": "P06",
+      "order": 11,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T12",
+      "pair_id": "P06",
+      "order": 12,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T13",
+      "pair_id": "P07",
+      "order": 13,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T14",
+      "pair_id": "P07",
+      "order": 14,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T15",
+      "pair_id": "P08",
+      "order": 15,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T16",
+      "pair_id": "P08",
+      "order": 16,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T17",
+      "pair_id": "P09",
+      "order": 17,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T18",
+      "pair_id": "P09",
+      "order": 18,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T19",
+      "pair_id": "P10",
+      "order": 19,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T20",
+      "pair_id": "P10",
+      "order": 20,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T21",
+      "pair_id": "P11",
+      "order": 21,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T22",
+      "pair_id": "P11",
+      "order": 22,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T23",
+      "pair_id": "P12",
+      "order": 23,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T24",
+      "pair_id": "P12",
+      "order": 24,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T25",
+      "pair_id": "P13",
+      "order": 25,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T26",
+      "pair_id": "P13",
+      "order": 26,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T27",
+      "pair_id": "P14",
+      "order": 27,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T28",
+      "pair_id": "P14",
+      "order": 28,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T29",
+      "pair_id": "P15",
+      "order": 29,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T30",
+      "pair_id": "P15",
+      "order": 30,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T31",
+      "pair_id": "P16",
+      "order": 31,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T32",
+      "pair_id": "P16",
+      "order": 32,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T33",
+      "pair_id": "P17",
+      "order": 33,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T34",
+      "pair_id": "P17",
+      "order": 34,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T35",
+      "pair_id": "P18",
+      "order": 35,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T36",
+      "pair_id": "P18",
+      "order": 36,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T37",
+      "pair_id": "P19",
+      "order": 37,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T38",
+      "pair_id": "P19",
+      "order": 38,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T39",
+      "pair_id": "P20",
+      "order": 39,
+      "condition": "notification",
+      "scenario": "PERSISTENT",
+      "seed": null
+    },
+    {
+      "trial_id": "T40",
+      "pair_id": "P20",
+      "order": 40,
+      "condition": "polling",
+      "scenario": "PERSISTENT",
+      "seed": null
+    }
+  ],
+  "trials": [],
+  "setup_failures": [],
+  "raw_log_mark": {
+    "device": [
+      18649320,
+      168743
+    ],
+    "controller": [
+      18649321,
+      335178
+    ],
+    "runs": [
+      18649319,
+      666
+    ],
+    "attempts-device": [
+      18649318,
+      455781
+    ],
+    "attempts-controller": [
+      18649317,
+      472613
+    ],
+    "cse": [
+      18649273,
+      3180883
+    ],
+    "device-log": [
+      18649129,
+      1443
+    ],
+    "controller-log": [
+      18649130,
+      3945
+    ]
+  }
+}

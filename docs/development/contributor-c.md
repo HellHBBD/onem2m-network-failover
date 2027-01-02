@@ -1,6 +1,6 @@
 # Dashboard, integration tests and comparative evaluation
 
-This guide uses the [v0.3 candidate](CONTRACT.md), the [public API](contracts/openapi.yaml), and the [acceptance plan](ACCEPTANCE.md). Run the commands from the repository root with Python 3.9+ and the existing development dependencies. On Arch Linux, `uv run --no-project --with-requirements requirements-dev.txt python …` can replace `python …` without changing system Python. Node is only needed for offline JavaScript tests.
+This guide uses the [v0.4 contract](CONTRACT.md), the [public API](contracts/openapi.yaml), and the [acceptance plan](ACCEPTANCE.md). Run the commands from the repository root with Python 3.9+ and the existing development dependencies. On Arch Linux, `uv run --no-project --with-requirements requirements-dev.txt python …` can replace `python …` without changing system Python. Node is only needed for offline JavaScript tests.
 
 ## Dashboard and development mock
 
@@ -51,6 +51,8 @@ An expired window prevents an unsent injection but does not remove its admitted 
 
 ## Full 40-trial experiment
 
+The current formal datasets (20 pairs, 10 `bidirectional` and 5 `blocked-recovery` trials) were recorded at revision `793c777fcb5be579635c712f747a1f15fb816ca4` (contract v0.4); see [`results/formal-793c777/`](../../results/formal-793c777/README.md). An earlier paired dataset was recorded at `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4` (contract v0.3). Any further run is a new experiment, also at the same revision, and must not be merged with either.
+
 Linux only. `experiment.py run` handles one slot at a time: it checks that nothing else is running, starts a fresh deployment with `nf.py start` in the mode of the slot, runs the trial, copies the raw records, and stops the deployment. Both modes therefore get the same setup. A slot took about 72 s in rehearsal, so 40 slots need about 50 minutes. The preparation below, with the history fill and the rehearsal pair, takes about 15 minutes more.
 
 `python` below is an interpreter with `requirements-dev.txt` installed, as described at the top of this page. `OM2M_JAVA` must point to Java 8.
@@ -58,8 +60,8 @@ Linux only. `experiment.py run` handles one slot at a time: it checks that nothi
 ### Before starting
 
 1. Agree with the team that nobody uses this host's deployment, and close every Dashboard tab. The tools cannot detect an open Dashboard.
-2. Check out the agreed revision without local changes. A formal trial is refused on a modified checkout.
-3. On that frozen commit, prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first.
+2. Use a fresh clone of the agreed revision. A formal trial is refused on a modified checkout, and an untracked file in the repository root that is named like a Python module, such as `inspect.py`, stops the services from starting.
+3. On that frozen commit, prepare a new CSE copy from the official zip as described in [om2m/README.md](../../om2m/README.md). Move an older `runtime/om2m` and `config/secrets/platform.env` away first. A copy that Demo v3 (`629a869`) or an earlier version initialized is incompatible: its AEs have other AE-IDs, so `start` refuses it.
 4. Keep the host awake and on power. A suspended host or a stepped clock invalidates the timings of that trial.
 5. Run `python tests/integration/experiment.py check`. It fails if the ports are in use, if another service or `nf.py start` of this checkout is running, or if the copy does not contain the official `org.eclipse.om2m.core` bundle.
 6. [Fill the telemetry history](#fill-the-telemetry-history), confirm it, and stop the deployment. **Do not prepare a new CSE copy after this step**: that would empty the history again. If a new copy becomes necessary before slot 1, repeat from step 3.
@@ -156,6 +158,45 @@ python tests/integration/analysis.py --dataset runtime/c/formal.json \
 `run` creates a `TEST_TOKEN` for the session if none is set, and never reads the CSE identities. If Node-RED needs another start command, pass it with `--controller-cmd`; use a command that runs Node-RED directly, not a wrapper script that leaves it running.
 
 `preflight` and `trial` do the same for one `--slot` on a deployment that you started yourself. They need `TEST_MODE=true`, the `TEST_TOKEN` of that deployment, `TELEMETRY_ACQUISITION_MODE`, and a setup file that also contains `condition`, `mode_and_subscriptions`, `software_revision` and `config_revision`.
+
+### Supplementary datasets
+
+Two further datasets describe behaviour that contract v0.4 added. They use Notification only, are declared, run and reported separately, and must not be merged with the 20 pairs: `analysis.py` refuses them, and `supplementary.py` refuses a paired dataset. They have no acceptance threshold.
+
+| Design | Trials | Operations after admission (60-second window) |
+|---|---|---|
+| `bidirectional` | 10 | `FAULT_A` 0 s, `RECOVER_A` 15 s, `FAULT_B` 30 s, `RECOVER_B` 45 s |
+| `blocked-recovery` | 5 | `FAULT_ALL` 0 s, `RECOVER_B` 20 s |
+
+The times are fixed in `experiment.py` and stored in the dataset. The runner sends only these operations during the window and reads the status, telemetry and events after it. If an operation fails, the later ones are not sent and the trial stays in the dataset. Everything else (fresh deployment per slot, records, `finish`, recovery) works as for the pairs. Run them on the same CSE copy after the paired dataset is complete:
+
+```bash
+python tests/integration/experiment.py plan --kind live --design bidirectional \
+  --experiment-id bidirectional-2027 --dataset runtime/c/bidirectional.json
+python tests/integration/experiment.py run --kind live --url http://127.0.0.1:1880 \
+  --confirm-target http://127.0.0.1:1880 --dataset runtime/c/bidirectional.json \
+  --setup runtime/c/setup.json --slots 1-10
+python tests/integration/build_evidence.py --dataset runtime/c/bidirectional.json \
+  --out-dir runtime/c/bidirectional-evidence
+python tests/integration/supplementary.py --dataset runtime/c/bidirectional.json \
+  --evidence-dir runtime/c/bidirectional-evidence --out-dir runtime/c/bidirectional-report
+```
+
+For the other dataset, use `--design blocked-recovery`, its own file names and `--slots 1-5`.
+
+A sequence is `verified` only if every operation was applied, each expected command was sent in its own step with its own ID and confirmed in time, and the Device's telemetry shows the right path before and after each switch, so a switch back would fail it. `blocked-recovery` also needs both paths unhealthy, the BLOCKED alarm, and no command before the recovery. Missing evidence never counts as verified. Per direction, the report gives the outcomes of all admitted sequences, `t4 − t2`, and the time from the fault to `t4`. After `RECOVER_B` there is no new fault, so that time starts at the Device's `applied_at`. HTTP totals are not reported for these datasets.
+
+### Keep the raw records
+
+`runtime/` is not in Git, and the raw records of the formal datasets are not in the repository. Copy each finished dataset with its `.records` folder, evidence and report to durable storage before the checkout is cleaned or removed, and keep a checksum:
+
+```bash
+mkdir -p -m 700 ~/onem2m-formal
+tar -C runtime -czf ~/onem2m-formal/formal.tar.gz c measurements
+sha256sum ~/onem2m-formal/formal.tar.gz > ~/onem2m-formal/formal.tar.gz.sha256
+```
+
+This archive is confidential because it contains `log.out`. Publish only the outputs of `build_evidence.py` and the analysis.
 
 ### When something fails
 

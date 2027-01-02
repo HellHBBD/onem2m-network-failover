@@ -7,10 +7,10 @@ const DASH = '—';
 const SNAPSHOT_MAX_AGE = 5000;
 const CONTROL = {
   IDLE: ['neutral', 'No control action in progress.'],
-  BLOCKED: ['warning', 'Confirmed A anomaly; standby B is not eligible.'],
+  BLOCKED: ['warning', 'The active path is abnormal and the other path is not usable.'],
   PENDING: ['info', 'Awaiting command confirmation.'],
   UNKNOWN: ['warning', 'The Controller cannot confirm the command outcome.'],
-  SUCCESS: ['good', 'The Controller confirmed the A → B switch.'],
+  SUCCESS: ['good', 'The Controller confirmed the latest switch.'],
   FAILED: ['bad', 'The Controller confirmed execution failure.'],
 };
 const HEALTH = {
@@ -85,7 +85,7 @@ function start(doc) {
   const lanes = Object.fromEntries(PATHS.map(path => {
     const el = byId('path-template').content.firstElementChild.cloneNode(true);
     const field = name => el.querySelector(`[data-field="${name}"]`);
-    text(field('name'), path === 'A' ? 'Path A · Primary' : 'Path B · Standby');
+    text(field('name'), `Path ${path}`);
     byId('paths').append(el);
     return [path, { el, field }];
   }));
@@ -101,7 +101,7 @@ function start(doc) {
     put('state-time', utc(status?.state_timestamp));
     put('updated-at', utc(status?.updated_at));
     badge(byId('control-status'), CONTROL[control]?.[0] ?? 'neutral', control ?? 'Unavailable');
-    put('control-note', CONTROL[control]?.[1] ?? 'No current Controller snapshot.');
+    put('control-note', control === 'SUCCESS' ? `The Controller confirmed the switch to Path ${active}.` : CONTROL[control]?.[1] ?? 'No current Controller snapshot.');
     for (const path of PATHS) {
       const { el, field } = lanes[path];
       el.dataset.active = String(path === active);

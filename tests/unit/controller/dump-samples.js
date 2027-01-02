@@ -18,16 +18,23 @@ async function main() {
     out.measurement.push(...h.measurements.records);
   };
 
-  for (const variant of ['success', 'failed', 'blocked', 'timeout', 'notify-drop']) {
+  for (const variant of ['success', 'failed', 'blocked', 'timeout', 'notify-drop', 'round-trip']) {
     const h = makeCore();
     out['reset-response'].push(await h.core.start());
     grab(h);
     if (variant === 'notify-drop') await h.core.testScenario({ run_id: h.core.runId, scenario: 'ACK_NOTIFY_DROP' });
     for (let i = 1; i <= 3; i++) await publish(h, i, variant === 'blocked' ? { a: bad(), b: bad() } : { a: bad() });
     grab(h);
-    if (variant === 'success' || variant === 'notify-drop') await deviceExecutes(h);
+    if (['success', 'notify-drop', 'round-trip'].includes(variant)) await deviceExecutes(h);
     if (variant === 'failed') await deviceExecutes(h, { success: false });
     if (variant === 'timeout') await deviceExecutes(h, { ack: false });
+    if (variant === 'round-trip') {
+      for (let i = 4; i <= 6; i++) await publish(h, i, { active: 'B', a: bad(), b: bad() });
+      grab(h);
+      await publish(h, 7, { active: 'B', b: bad() });
+      grab(h);
+      await deviceExecutes(h);
+    }
     await h.time.advance(9000, h.core);
     grab(h);
     finish(h);

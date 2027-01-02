@@ -9,11 +9,15 @@ ACK_DROP stays UNKNOWN after COMMAND +5s; ACK_NOTIFY_DROP goes UNKNOWN then
 SUCCESS at COMMAND +7s. BOTH_BAD blocks on the third bad A sample. STALE_BACKUP
 holds B's last measurement (or the first sample's B) and degrades A only once
 B's age exceeds 3s. NORMAL and RECOVERY restore quality without failback.
+FAULT_A/B/ALL and RECOVER_A/B/ALL change only the paths they name. The third
+consecutive bad sample of the active path switches to the other path if that is
+usable, in either direction, and blocks otherwise. A failed command is repeated
+only after the path conditions change.
 
 Boot presets: normal (default), empty (no samples), stale (one sample that ages
 out after 3s),
 not-ready (cold start), dependency-unavailable, and post-switch (PERSISTENT at
-boot, then B degrades at boot +8s without reversing the successful switch).
+boot, then at boot +8s A recovers and B degrades, which switches back to A).
 Error presets hold until restart. A successful reset always starts a normal run.
 
 From the repository root, with requirements-dev.txt available:
@@ -48,6 +52,8 @@ PRESETS = ("normal", "empty", "stale", "not-ready", "dependency-unavailable", "p
 HISTORIES = {"/api/telemetry": "telemetry", "/api/events": "events"}
 WRITES = ("/api/test/reset", "/api/test/scenario")
 SAMPLE_BUDGET = 660
+PATH_OPERATIONS = {f"{verb}_{name}": (verb == "FAULT", set(paths)) for verb in ("FAULT", "RECOVER")
+                   for name, paths in (("A", "A"), ("B", "B"), ("ALL", "AB"))}
 MAX_BODY = 4096
 
 
@@ -121,9 +127,12 @@ class Timeline:
         self.run_id = f"mock-{uuid4().hex}"
         self.telemetry = deque(maxlen=600)
         self.events = deque(maxlen=200)
-        self.sequence = self.event_sequence = self.bad_a = 0
-        self.b_alarm = False
-        self.command_id = None
+        self.sequence = self.event_sequence = self.bad_samples = self.commands = 0
+        self.bad = set()          # paths with abnormal quality
+        self.command_id = self.frozen_b = self.hook = None
+        self.retry_allowed = True
+        self.blocked = False
+        self.outcome = "IDLE"     # latest command's outcome, shown whenever not blocked
         self.actions = deque()
         self.status = {
             "run_id": self.run_id, "active_path": "A", "control_status": "IDLE",
@@ -140,10 +149,22 @@ class Timeline:
             self.next_sample = None
 
     def apply(self, scenario, at):
-        self.scenario = scenario
+        """Return whether a path operation changed anything; None for a scenario."""
         self.remaining = SAMPLE_BUDGET
         if self.next_sample is None:
             self.next_sample = at + 1000
+        if scenario in PATH_OPERATIONS:
+            faulty, paths = PATH_OPERATIONS[scenario]
+            stale = "B" in paths and self.frozen_b is not None
+            changed = stale or (paths - self.bad if faulty else paths & self.bad)
+            self.bad = self.bad | paths if faulty else self.bad - paths
+            if stale:
+                self.frozen_b = None
+            return bool(changed)
+        self.scenario = scenario
+        self.hook = scenario if scenario in {"EXECUTION_FAIL", "ACK_DROP", "ACK_NOTIFY_DROP"} else None
+        self.bad = {"NORMAL": set(), "RECOVERY": set(), "STALE_BACKUP": set(),
+                    "BOTH_BAD": {"A", "B"}}.get(scenario, {"A"})
         self.frozen_b = self.last_b if scenario == "STALE_BACKUP" and self.telemetry else None
 
     def event(self, at, kind, message, command_id=None):
@@ -154,78 +175,87 @@ class Timeline:
         })
 
     def start_command(self, at):
-        self.command_id = f"{self.run_id}-command"
-        self.status.update(control_status="PENDING", pending_command_id=self.command_id)
-        self.event(at, "COMMAND", "Switch A to B: issued", self.command_id)
-        failed = self.scenario == "EXECUTION_FAIL"
-        self.actions.append((at + 1000, "state", "A" if failed else "B"))
-        if self.scenario in {"ACK_DROP", "ACK_NOTIFY_DROP"}:
+        active = self.status["active_path"]
+        target = "B" if active == "A" else "A"
+        self.commands += 1
+        self.command_id = f"{self.run_id}-command" + (f"-{self.commands}" if self.commands > 1 else "")
+        self.outcome, self.retry_allowed = "PENDING", False
+        self.status.update(pending_command_id=self.command_id)
+        self.event(at, "COMMAND", f"Switch {active} to {target}: issued", self.command_id)
+        hook, self.hook = self.hook, None
+        failed = hook == "EXECUTION_FAIL"
+        self.actions.append((at + 1000, "state", active if failed else target))
+        if hook in {"ACK_DROP", "ACK_NOTIFY_DROP"}:
             # Evidence at exactly 5s would still be on time.
             self.actions.append((at + 5001, "ack", "UNKNOWN"))
-            if self.scenario == "ACK_NOTIFY_DROP":
+            if hook == "ACK_NOTIFY_DROP":
                 self.actions.append((at + 7000, "ack", "SUCCESS"))
         else:
             self.actions.append((at + 2000, "ack", "FAILED" if failed else "SUCCESS"))
 
     def resolve(self, at, action, value):
         if action == "state":
-            applied = self.command_id if value == "B" else None
-            self.status.update(active_path=value, state_timestamp=self.stamp(at), last_command_id=applied)
+            if value != self.status["active_path"]:
+                self.status.update(active_path=value, last_command_id=self.command_id)
+                self.bad_samples = 0
+            self.status["state_timestamp"] = self.stamp(at)
             self.event(at, "STATE", f"Observed path {value}", self.command_id)
         else:
-            previous = self.status["control_status"]
-            late = previous == "UNKNOWN" and value == "SUCCESS"
+            late = self.outcome == "UNKNOWN" and value == "SUCCESS"
             message = {
                 "UNKNOWN": "CONTROL_TIMEOUT: confirmation evidence missing",
                 "SUCCESS": "SUCCESS: late confirmation via retained ACK and state" if late else "SUCCESS: ACK and state confirmed",
-                "FAILED": "FAILED: ACK and A state confirmed",
+                "FAILED": f"FAILED: ACK and {self.status['active_path']} state confirmed",
             }[value]
-            pending = self.command_id if value == "UNKNOWN" else None
-            self.status.update(control_status=value, pending_command_id=pending)
+            self.outcome = value
+            self.status.update(control_status=value, pending_command_id=self.command_id if value == "UNKNOWN" else None)
             self.event(at, "ACK", message, self.command_id)
         self.status["updated_at"] = self.stamp(at)
 
     def sample(self, at):
         shape = contract().telemetry["paths"]
         self.last_sample_at = at
-        post_switch_bad = self.post_switch_fault is not None and at >= self.post_switch_fault
-        if self.scenario == "STALE_BACKUP" and self.frozen_b is None:
+        if self.post_switch_fault is not None and at >= self.post_switch_fault:
+            self.bad, self.post_switch_fault = {"B"}, None
+        if self.scenario == "STALE_BACKUP" and self.frozen_b is None and not self.telemetry:
             self.frozen_b = at
         self.last_b = self.frozen_b if self.frozen_b is not None else at
         stale_b = at - self.last_b > 3000
-        bad_b = self.scenario == "BOTH_BAD" or post_switch_bad
-        bad_a = not post_switch_bad and (
-            self.scenario not in {"NORMAL", "RECOVERY", "STALE_BACKUP"} or stale_b
-        )
+        if stale_b:
+            self.bad.add("A")
+        active = self.status["active_path"]
+        alternate = "B" if active == "A" else "A"
 
-        def path(is_bad, measured, down=False):
+        def path(name, measured):
+            is_bad = name in self.bad
+            down = is_bad and name == "A" and self.scenario == "LINK_DOWN"
             return {**shape["A" if is_bad else "B"], "measured_at": self.stamp(measured),
                     "status": "DOWN" if down else "UP"}
 
         self.sequence += 1
         item = {
             "run_id": self.run_id, "event_id": f"{self.run_id}-sample-{self.sequence}",
-            "sequence": self.sequence, "timestamp": self.stamp(at), "active_path": self.status["active_path"],
-            "paths": {"A": path(bad_a, at, bad_a and self.scenario == "LINK_DOWN"),
-                      "B": path(bad_b, self.last_b)},
+            "sequence": self.sequence, "timestamp": self.stamp(at), "active_path": active,
+            "paths": {"A": path("A", at), "B": path("B", self.last_b)},
         }
         self.telemetry.append(item)
         self.status.update(latest_telemetry=item, updated_at=item["timestamp"])
-        self.bad_a = self.bad_a + 1 if bad_a else 0
-        if self.command_id is None:
-            if self.bad_a >= 3 and not (bad_b or stale_b):
+        self.bad_samples = 0 if active not in self.bad or (active == "B" and stale_b) else self.bad_samples + 1
+        usable = alternate not in self.bad and not (alternate == "B" and stale_b)
+        if not usable or active not in self.bad:
+            self.retry_allowed = True
+        if self.outcome not in {"PENDING", "UNKNOWN"}:
+            confirmed = self.bad_samples >= 3
+            if confirmed and not usable and not self.blocked:
+                reason = "stale" if alternate == "B" and stale_b else "degraded"
+                self.event(at, "ALARM", f"Switch blocked: path {alternate} is {reason}")
+            self.blocked = confirmed and not usable
+            if confirmed and usable and (self.outcome != "FAILED" or self.retry_allowed):
                 self.start_command(at)
-            else:
-                blocked = self.bad_a >= 3
-                if blocked and self.status["control_status"] != "BLOCKED":
-                    self.event(at, "ALARM", "Switch blocked: backup is stale" if stale_b else "Switch blocked: backup is degraded")
-                self.status["control_status"] = "BLOCKED" if blocked else "IDLE"
-        if self.status["active_path"] == "B":
-            if (bad_b or stale_b) and not self.b_alarm:
-                self.event(at, "ALARM", "Active backup path B is stale" if stale_b else "Active backup path B is degraded")
-            self.b_alarm = bad_b or stale_b
+            self.status["control_status"] = "BLOCKED" if self.blocked else self.outcome
         if self.scenario == "TRANSIENT":
             self.scenario = "NORMAL"
+            self.bad.discard("A")
 
     def advance(self, now):
         while True:
@@ -240,9 +270,10 @@ class Timeline:
             else:
                 break
         if self.next_sample is None and self.telemetry and now - self.last_sample_at > 3000:
-            self.bad_a = 0
-            if self.status["control_status"] == "BLOCKED":
-                self.status.update(control_status="IDLE", updated_at=self.stamp(self.last_sample_at + 3001))
+            self.bad_samples = 0
+            if self.blocked:
+                self.blocked = False
+                self.status.update(control_status=self.outcome, updated_at=self.stamp(self.last_sample_at + 3001))
 
 
 class MockAPI:
@@ -282,8 +313,9 @@ class MockAPI:
                 return None
             self.timeline.advance(now)
             self.timeline.post_switch_fault = None
-            self.timeline.apply(body["scenario"], now)
-            return {**body, "applied_at": self.stamp(now)}
+            changed = self.timeline.apply(body["scenario"], now)
+            extra = {} if changed is None else {"changed": changed}
+            return {**body, "applied_at": self.stamp(now), **extra}
 
 
 class MockServer(ThreadingHTTPServer):

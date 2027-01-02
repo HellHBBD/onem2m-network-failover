@@ -1,0 +1,144 @@
+{
+ "experiment_id": "formal-793c777-blocked",
+ "raw_files_hash_verified": 40,
+ "values_compared": 31,
+ "mismatches": [],
+ "recalculated": {
+  "admitted": 5,
+  "verified": 5,
+  "directions": {
+   "A->B": {
+    "confirmation_ms": {
+     "n": 5,
+     "mean": 34.4,
+     "median": 32,
+     "p95": 48,
+     "sample_stdev": 8.905054744357274,
+     "min": 24,
+     "max": 48
+    },
+    "onset_to_confirmation_ms": {
+     "n": 5,
+     "mean": 767.2,
+     "median": 758,
+     "p95": 797,
+     "sample_stdev": 26.090228055729984,
+     "min": 742,
+     "max": 797
+    }
+   }
+  },
+  "runs": [
+   {
+    "trial_id": "S01",
+    "run_id": "run-25e4b858-e395-4d74-9a8c-47d2573ee7d4",
+    "path_sequence": [
+     "A",
+     "B"
+    ],
+    "commands": [
+     {
+      "command_id": "cmd-21b5ac62-4549-410a-b477-0b0298c9f4d2",
+      "direction": "A->B",
+      "confirmed": true,
+      "confirmation_ms": 31,
+      "onset_to_confirmation_ms": 746
+     }
+    ],
+    "ok": true,
+    "blocked_alarm_after_fault_ms": 2722,
+    "blocked_alarm_to_recovery_ms": 17279,
+    "commands_while_blocked": 0,
+    "recovery_to_command_ms": 715
+   },
+   {
+    "trial_id": "S02",
+    "run_id": "run-036aa73b-ac0d-4f04-98c9-5598b4024352",
+    "path_sequence": [
+     "A",
+     "B"
+    ],
+    "commands": [
+     {
+      "command_id": "cmd-9077e5a9-8bcf-4675-80d3-c2b8afae66c2",
+      "direction": "A->B",
+      "confirmed": true,
+      "confirmation_ms": 24,
+      "onset_to_confirmation_ms": 793
+     }
+    ],
+    "ok": true,
+    "blocked_alarm_after_fault_ms": 2758,
+    "blocked_alarm_to_recovery_ms": 17242,
+    "commands_while_blocked": 0,
+    "recovery_to_command_ms": 769
+   },
+   {
+    "trial_id": "S03",
+    "run_id": "run-b4206403-217f-47a6-a903-9a9cb05c8207",
+    "path_sequence": [
+     "A",
+     "B"
+    ],
+    "commands": [
+     {
+      "command_id": "cmd-188151aa-14ba-4fc1-81a3-ce0eceb83062",
+      "direction": "A->B",
+      "confirmed": true,
+      "confirmation_ms": 37,
+      "onset_to_confirmation_ms": 742
+     }
+    ],
+    "ok": true,
+    "blocked_alarm_after_fault_ms": 2690,
+    "blocked_alarm_to_recovery_ms": 17304,
+    "commands_while_blocked": 0,
+    "recovery_to_command_ms": 705
+   },
+   {
+    "trial_id": "S04",
+    "run_id": "run-12f32f16-922d-4e07-8413-89d4c6e2bfc5",
+    "path_sequence": [
+     "A",
+     "B"
+    ],
+    "commands": [
+     {
+      "command_id": "cmd-622d41ba-629f-401c-9bc8-6eba79901d9b",
+      "direction": "A->B",
+      "confirmed": true,
+      "confirmation_ms": 48,
+      "onset_to_confirmation_ms": 758
+     }
+    ],
+    "ok": true,
+    "blocked_alarm_after_fault_ms": 2688,
+    "blocked_alarm_to_recovery_ms": 17306,
+    "commands_while_blocked": 0,
+    "recovery_to_command_ms": 710
+   },
+   {
+    "trial_id": "S05",
+    "run_id": "run-b804ec99-d186-454b-887e-e459a0cc11c4",
+    "path_sequence": [
+     "A",
+     "B"
+    ],
+    "commands": [
+     {
+      "command_id": "cmd-e2e4ec2e-9f7e-4062-a8aa-081d0760b7aa",
+      "direction": "A->B",
+      "confirmed": true,
+      "confirmation_ms": 32,
+      "onset_to_confirmation_ms": 797
+     }
+    ],
+    "ok": true,
+    "blocked_alarm_after_fault_ms": 2770,
+    "blocked_alarm_to_recovery_ms": 17231,
+    "commands_while_blocked": 0,
+    "recovery_to_command_ms": 765
+   }
+  ]
+ }
+}

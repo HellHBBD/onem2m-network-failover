@@ -1,0 +1,290 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 704" role="img" aria-labelledby="title desc">
+<title id="title">LIVE comparison: formal-793c777-paired</title>
+<desc id="desc">Per-trial dot plots for six metrics, with each condition in a separate lane. Missing data is not shown as zero.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="13" fill="#202832">
+<text x="20" y="25" font-weight="bold">LIVE comparison: formal-793c777-paired</text>
+<text x="20" y="45">Dots: observed values · outlines: revoked · see report for coverage</text>
+<text x="20" y="70" font-weight="bold">Acquisition (ms)</text>
+<text x="20" y="96">Polling (20/20)</text>
+<path d="M190 92H740" stroke="#d6dde4"/>
+<circle cx="740.00" cy="86" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 880 (timely_success)</title></circle>
+<circle cx="728.75" cy="89" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 862 (timely_success)</title></circle>
+<circle cx="716.25" cy="92" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 842 (timely_success)</title></circle>
+<circle cx="715.62" cy="95" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 841 (timely_success)</title></circle>
+<circle cx="720.00" cy="98" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 848 (timely_success)</title></circle>
+<circle cx="710.62" cy="86" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 833 (timely_success)</title></circle>
+<circle cx="718.12" cy="89" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 845 (timely_success)</title></circle>
+<circle cx="712.50" cy="92" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 836 (timely_success)</title></circle>
+<circle cx="623.75" cy="95" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 694 (timely_success)</title></circle>
+<circle cx="735.62" cy="98" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 873 (timely_success)</title></circle>
+<circle cx="684.38" cy="86" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 791 (timely_success)</title></circle>
+<circle cx="682.50" cy="89" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 788 (timely_success)</title></circle>
+<circle cx="730.00" cy="92" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 864 (timely_success)</title></circle>
+<circle cx="724.38" cy="95" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 855 (timely_success)</title></circle>
+<circle cx="639.38" cy="98" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 719 (timely_success)</title></circle>
+<circle cx="721.88" cy="86" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 851 (timely_success)</title></circle>
+<circle cx="706.25" cy="89" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 826 (timely_success)</title></circle>
+<circle cx="700.00" cy="92" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 816 (timely_success)</title></circle>
+<circle cx="692.50" cy="95" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 804 (timely_success)</title></circle>
+<circle cx="705.62" cy="98" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 825 (timely_success)</title></circle>
+<text x="20" y="121">Notification (20/20)</text>
+<path d="M190 117H740" stroke="#d6dde4"/>
+<circle cx="228.75" cy="111" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 62 (timely_success)</title></circle>
+<circle cx="215.62" cy="114" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 41 (timely_success)</title></circle>
+<circle cx="219.38" cy="117" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 47 (timely_success)</title></circle>
+<circle cx="214.38" cy="120" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 39 (timely_success)</title></circle>
+<circle cx="218.12" cy="123" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 45 (timely_success)</title></circle>
+<circle cx="213.75" cy="111" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 38 (timely_success)</title></circle>
+<circle cx="214.38" cy="114" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 39 (timely_success)</title></circle>
+<circle cx="210.00" cy="117" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 32 (timely_success)</title></circle>
+<circle cx="219.38" cy="120" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 47 (timely_success)</title></circle>
+<circle cx="210.62" cy="123" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 33 (timely_success)</title></circle>
+<circle cx="223.12" cy="111" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 53 (timely_success)</title></circle>
+<circle cx="211.25" cy="114" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 34 (timely_success)</title></circle>
+<circle cx="243.75" cy="117" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 86 (timely_success)</title></circle>
+<circle cx="213.12" cy="120" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 37 (timely_success)</title></circle>
+<circle cx="210.62" cy="123" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 33 (timely_success)</title></circle>
+<circle cx="216.88" cy="111" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 43 (timely_success)</title></circle>
+<circle cx="213.75" cy="114" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 38 (timely_success)</title></circle>
+<circle cx="220.00" cy="117" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 48 (timely_success)</title></circle>
+<circle cx="212.50" cy="120" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 36 (timely_success)</title></circle>
+<circle cx="216.88" cy="123" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 43 (timely_success)</title></circle>
+<text x="190" y="140">0</text>
+<text x="740" y="140" text-anchor="end">880</text>
+<text x="20" y="178" font-weight="bold">Detection (ms)</text>
+<text x="20" y="204">Polling (20/20)</text>
+<path d="M190 200H740" stroke="#d6dde4"/>
+<circle cx="736.75" cy="194" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 2861 (timely_success)</title></circle>
+<circle cx="738.09" cy="197" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 2868 (timely_success)</title></circle>
+<circle cx="734.65" cy="200" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 2850 (timely_success)</title></circle>
+<circle cx="733.50" cy="203" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 2844 (timely_success)</title></circle>
+<circle cx="734.84" cy="206" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 2851 (timely_success)</title></circle>
+<circle cx="731.78" cy="194" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 2835 (timely_success)</title></circle>
+<circle cx="733.12" cy="197" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 2842 (timely_success)</title></circle>
+<circle cx="732.16" cy="200" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 2837 (timely_success)</title></circle>
+<circle cx="706.94" cy="203" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 2705 (timely_success)</title></circle>
+<circle cx="740.00" cy="206" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 2878 (timely_success)</title></circle>
+<circle cx="724.33" cy="194" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 2796 (timely_success)</title></circle>
+<circle cx="724.14" cy="197" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 2795 (timely_success)</title></circle>
+<circle cx="737.90" cy="200" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 2867 (timely_success)</title></circle>
+<circle cx="735.22" cy="203" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 2853 (timely_success)</title></circle>
+<circle cx="711.14" cy="206" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 2727 (timely_success)</title></circle>
+<circle cx="735.03" cy="194" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 2852 (timely_success)</title></circle>
+<circle cx="733.12" cy="197" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 2842 (timely_success)</title></circle>
+<circle cx="728.34" cy="200" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 2817 (timely_success)</title></circle>
+<circle cx="726.24" cy="203" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 2806 (timely_success)</title></circle>
+<circle cx="731.78" cy="206" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 2835 (timely_success)</title></circle>
+<text x="20" y="229">Notification (20/20)</text>
+<path d="M190 225H740" stroke="#d6dde4"/>
+<circle cx="579.66" cy="219" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 2039 (timely_success)</title></circle>
+<circle cx="579.28" cy="222" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 2037 (timely_success)</title></circle>
+<circle cx="579.85" cy="225" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 2040 (timely_success)</title></circle>
+<circle cx="578.33" cy="228" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 2032 (timely_success)</title></circle>
+<circle cx="579.47" cy="231" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 2038 (timely_success)</title></circle>
+<circle cx="578.52" cy="219" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 2033 (timely_success)</title></circle>
+<circle cx="581.00" cy="222" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 2046 (timely_success)</title></circle>
+<circle cx="578.90" cy="225" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 2035 (timely_success)</title></circle>
+<circle cx="580.43" cy="228" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 2043 (timely_success)</title></circle>
+<circle cx="578.90" cy="231" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 2035 (timely_success)</title></circle>
+<circle cx="579.66" cy="219" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 2039 (timely_success)</title></circle>
+<circle cx="580.05" cy="222" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 2041 (timely_success)</title></circle>
+<circle cx="578.33" cy="225" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 2032 (timely_success)</title></circle>
+<circle cx="580.62" cy="228" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 2044 (timely_success)</title></circle>
+<circle cx="579.47" cy="231" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 2038 (timely_success)</title></circle>
+<circle cx="578.90" cy="219" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 2035 (timely_success)</title></circle>
+<circle cx="579.85" cy="222" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 2040 (timely_success)</title></circle>
+<circle cx="579.09" cy="225" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 2036 (timely_success)</title></circle>
+<circle cx="578.71" cy="228" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 2034 (timely_success)</title></circle>
+<circle cx="578.13" cy="231" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 2031 (timely_success)</title></circle>
+<text x="190" y="248">0</text>
+<text x="740" y="248" text-anchor="end">2878</text>
+<text x="20" y="286" font-weight="bold">Confirmation (ms)</text>
+<text x="20" y="312">Polling (20/20)</text>
+<path d="M190 308H740" stroke="#d6dde4"/>
+<circle cx="452.50" cy="302" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 21 (timely_success)</title></circle>
+<circle cx="477.50" cy="305" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 23 (timely_success)</title></circle>
+<circle cx="477.50" cy="308" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 23 (timely_success)</title></circle>
+<circle cx="452.50" cy="311" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 21 (timely_success)</title></circle>
+<circle cx="477.50" cy="314" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 23 (timely_success)</title></circle>
+<circle cx="515.00" cy="302" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 26 (timely_success)</title></circle>
+<circle cx="527.50" cy="305" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="308" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 26 (timely_success)</title></circle>
+<circle cx="540.00" cy="311" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 28 (timely_success)</title></circle>
+<circle cx="515.00" cy="314" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 26 (timely_success)</title></circle>
+<circle cx="515.00" cy="302" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 26 (timely_success)</title></circle>
+<circle cx="490.00" cy="305" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 24 (timely_success)</title></circle>
+<circle cx="527.50" cy="308" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="311" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 26 (timely_success)</title></circle>
+<circle cx="527.50" cy="314" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 27 (timely_success)</title></circle>
+<circle cx="565.00" cy="302" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 30 (timely_success)</title></circle>
+<circle cx="527.50" cy="305" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="308" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 26 (timely_success)</title></circle>
+<circle cx="552.50" cy="311" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 29 (timely_success)</title></circle>
+<circle cx="515.00" cy="314" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 26 (timely_success)</title></circle>
+<text x="20" y="337">Notification (20/20)</text>
+<path d="M190 333H740" stroke="#d6dde4"/>
+<circle cx="402.50" cy="327" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 17 (timely_success)</title></circle>
+<circle cx="415.00" cy="330" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 18 (timely_success)</title></circle>
+<circle cx="427.50" cy="333" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 19 (timely_success)</title></circle>
+<circle cx="402.50" cy="336" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 17 (timely_success)</title></circle>
+<circle cx="415.00" cy="339" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 18 (timely_success)</title></circle>
+<circle cx="415.00" cy="327" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 18 (timely_success)</title></circle>
+<circle cx="415.00" cy="330" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 18 (timely_success)</title></circle>
+<circle cx="740.00" cy="333" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 44 (timely_success)</title></circle>
+<circle cx="465.00" cy="336" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 22 (timely_success)</title></circle>
+<circle cx="440.00" cy="339" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 20 (timely_success)</title></circle>
+<circle cx="477.50" cy="327" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 23 (timely_success)</title></circle>
+<circle cx="452.50" cy="330" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 21 (timely_success)</title></circle>
+<circle cx="502.50" cy="333" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 25 (timely_success)</title></circle>
+<circle cx="477.50" cy="336" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 23 (timely_success)</title></circle>
+<circle cx="490.00" cy="339" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 24 (timely_success)</title></circle>
+<circle cx="465.00" cy="327" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 22 (timely_success)</title></circle>
+<circle cx="515.00" cy="330" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 26 (timely_success)</title></circle>
+<circle cx="502.50" cy="333" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 25 (timely_success)</title></circle>
+<circle cx="465.00" cy="336" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 22 (timely_success)</title></circle>
+<circle cx="502.50" cy="339" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 25 (timely_success)</title></circle>
+<text x="190" y="356">0</text>
+<text x="740" y="356" text-anchor="end">44</text>
+<text x="20" y="394" font-weight="bold">Fault to confirmation (ms)</text>
+<text x="20" y="420">Polling (20/20)</text>
+<path d="M190 416H740" stroke="#d6dde4"/>
+<circle cx="735.83" cy="410" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 2883 (timely_success)</title></circle>
+<circle cx="737.54" cy="413" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 2892 (timely_success)</title></circle>
+<circle cx="734.13" cy="416" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 2874 (timely_success)</title></circle>
+<circle cx="732.62" cy="419" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 2866 (timely_success)</title></circle>
+<circle cx="734.32" cy="422" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 2875 (timely_success)</title></circle>
+<circle cx="731.86" cy="410" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 2862 (timely_success)</title></circle>
+<circle cx="733.37" cy="413" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 2870 (timely_success)</title></circle>
+<circle cx="732.24" cy="416" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 2864 (timely_success)</title></circle>
+<circle cx="707.62" cy="419" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 2734 (timely_success)</title></circle>
+<circle cx="740.00" cy="422" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 2905 (timely_success)</title></circle>
+<circle cx="724.66" cy="410" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 2824 (timely_success)</title></circle>
+<circle cx="723.91" cy="413" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 2820 (timely_success)</title></circle>
+<circle cx="738.11" cy="416" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 2895 (timely_success)</title></circle>
+<circle cx="735.27" cy="419" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 2880 (timely_success)</title></circle>
+<circle cx="711.60" cy="422" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 2755 (timely_success)</title></circle>
+<circle cx="735.83" cy="410" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 2883 (timely_success)</title></circle>
+<circle cx="733.37" cy="413" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 2870 (timely_success)</title></circle>
+<circle cx="728.45" cy="416" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 2844 (timely_success)</title></circle>
+<circle cx="726.94" cy="419" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 2836 (timely_success)</title></circle>
+<circle cx="731.86" cy="422" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 2862 (timely_success)</title></circle>
+<text x="20" y="445">Notification (20/20)</text>
+<path d="M190 441H740" stroke="#d6dde4"/>
+<circle cx="579.45" cy="435" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 2057 (timely_success)</title></circle>
+<circle cx="579.26" cy="438" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 2056 (timely_success)</title></circle>
+<circle cx="580.02" cy="441" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 2060 (timely_success)</title></circle>
+<circle cx="578.12" cy="444" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 2050 (timely_success)</title></circle>
+<circle cx="579.45" cy="447" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 2057 (timely_success)</title></circle>
+<circle cx="578.50" cy="435" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 2052 (timely_success)</title></circle>
+<circle cx="580.96" cy="438" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 2065 (timely_success)</title></circle>
+<circle cx="583.99" cy="441" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 2081 (timely_success)</title></circle>
+<circle cx="581.15" cy="444" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 2066 (timely_success)</title></circle>
+<circle cx="579.26" cy="447" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 2056 (timely_success)</title></circle>
+<circle cx="580.59" cy="435" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 2063 (timely_success)</title></circle>
+<circle cx="580.59" cy="438" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 2063 (timely_success)</title></circle>
+<circle cx="579.64" cy="441" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 2058 (timely_success)</title></circle>
+<circle cx="581.72" cy="444" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 2069 (timely_success)</title></circle>
+<circle cx="580.59" cy="447" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 2063 (timely_success)</title></circle>
+<circle cx="579.64" cy="435" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 2058 (timely_success)</title></circle>
+<circle cx="581.34" cy="438" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 2067 (timely_success)</title></circle>
+<circle cx="580.40" cy="441" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 2062 (timely_success)</title></circle>
+<circle cx="579.45" cy="444" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 2057 (timely_success)</title></circle>
+<circle cx="579.26" cy="447" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 2056 (timely_success)</title></circle>
+<text x="190" y="464">0</text>
+<text x="740" y="464" text-anchor="end">2905</text>
+<text x="20" y="502" font-weight="bold">Timely confirmation / E02 (ms)</text>
+<text x="20" y="528">Polling (20/20)</text>
+<path d="M190 524H740" stroke="#d6dde4"/>
+<circle cx="452.50" cy="518" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 21 (timely_success)</title></circle>
+<circle cx="477.50" cy="521" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 23 (timely_success)</title></circle>
+<circle cx="477.50" cy="524" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 23 (timely_success)</title></circle>
+<circle cx="452.50" cy="527" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 21 (timely_success)</title></circle>
+<circle cx="477.50" cy="530" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 23 (timely_success)</title></circle>
+<circle cx="515.00" cy="518" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 26 (timely_success)</title></circle>
+<circle cx="527.50" cy="521" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="524" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 26 (timely_success)</title></circle>
+<circle cx="540.00" cy="527" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 28 (timely_success)</title></circle>
+<circle cx="515.00" cy="530" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 26 (timely_success)</title></circle>
+<circle cx="515.00" cy="518" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 26 (timely_success)</title></circle>
+<circle cx="490.00" cy="521" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 24 (timely_success)</title></circle>
+<circle cx="527.50" cy="524" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="527" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 26 (timely_success)</title></circle>
+<circle cx="527.50" cy="530" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 27 (timely_success)</title></circle>
+<circle cx="565.00" cy="518" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 30 (timely_success)</title></circle>
+<circle cx="527.50" cy="521" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 27 (timely_success)</title></circle>
+<circle cx="515.00" cy="524" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 26 (timely_success)</title></circle>
+<circle cx="552.50" cy="527" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 29 (timely_success)</title></circle>
+<circle cx="515.00" cy="530" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 26 (timely_success)</title></circle>
+<text x="20" y="553">Notification (20/20)</text>
+<path d="M190 549H740" stroke="#d6dde4"/>
+<circle cx="402.50" cy="543" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 17 (timely_success)</title></circle>
+<circle cx="415.00" cy="546" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 18 (timely_success)</title></circle>
+<circle cx="427.50" cy="549" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 19 (timely_success)</title></circle>
+<circle cx="402.50" cy="552" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 17 (timely_success)</title></circle>
+<circle cx="415.00" cy="555" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 18 (timely_success)</title></circle>
+<circle cx="415.00" cy="543" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 18 (timely_success)</title></circle>
+<circle cx="415.00" cy="546" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 18 (timely_success)</title></circle>
+<circle cx="740.00" cy="549" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 44 (timely_success)</title></circle>
+<circle cx="465.00" cy="552" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 22 (timely_success)</title></circle>
+<circle cx="440.00" cy="555" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 20 (timely_success)</title></circle>
+<circle cx="477.50" cy="543" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 23 (timely_success)</title></circle>
+<circle cx="452.50" cy="546" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 21 (timely_success)</title></circle>
+<circle cx="502.50" cy="549" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 25 (timely_success)</title></circle>
+<circle cx="477.50" cy="552" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 23 (timely_success)</title></circle>
+<circle cx="490.00" cy="555" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 24 (timely_success)</title></circle>
+<circle cx="465.00" cy="543" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 22 (timely_success)</title></circle>
+<circle cx="515.00" cy="546" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 26 (timely_success)</title></circle>
+<circle cx="502.50" cy="549" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 25 (timely_success)</title></circle>
+<circle cx="465.00" cy="552" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 22 (timely_success)</title></circle>
+<circle cx="502.50" cy="555" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 25 (timely_success)</title></circle>
+<text x="190" y="572">0</text>
+<text x="740" y="572" text-anchor="end">44</text>
+<text x="20" y="610" font-weight="bold">HTTP attempts (complete counts)</text>
+<text x="20" y="636">Polling (20/20)</text>
+<path d="M190 632H740" stroke="#d6dde4"/>
+<circle cx="635.24" cy="626" r="3.5" fill="#125a97" stroke="#125a97"><title>T01: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="629" r="3.5" fill="#125a97" stroke="#125a97"><title>T04: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="632" r="3.5" fill="#125a97" stroke="#125a97"><title>T05: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="635" r="3.5" fill="#125a97" stroke="#125a97"><title>T08: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="638" r="3.5" fill="#125a97" stroke="#125a97"><title>T09: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="626" r="3.5" fill="#125a97" stroke="#125a97"><title>T12: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="629" r="3.5" fill="#125a97" stroke="#125a97"><title>T13: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="632" r="3.5" fill="#125a97" stroke="#125a97"><title>T16: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="635" r="3.5" fill="#125a97" stroke="#125a97"><title>T17: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="638" r="3.5" fill="#125a97" stroke="#125a97"><title>T20: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="626" r="3.5" fill="#125a97" stroke="#125a97"><title>T21: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="629" r="3.5" fill="#125a97" stroke="#125a97"><title>T24: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="632" r="3.5" fill="#125a97" stroke="#125a97"><title>T25: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="635" r="3.5" fill="#125a97" stroke="#125a97"><title>T28: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="638" r="3.5" fill="#125a97" stroke="#125a97"><title>T29: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="626" r="3.5" fill="#125a97" stroke="#125a97"><title>T32: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="629" r="3.5" fill="#125a97" stroke="#125a97"><title>T33: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="632" r="3.5" fill="#125a97" stroke="#125a97"><title>T36: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="635" r="3.5" fill="#125a97" stroke="#125a97"><title>T37: 255 (timely_success)</title></circle>
+<circle cx="635.24" cy="638" r="3.5" fill="#125a97" stroke="#125a97"><title>T40: 255 (timely_success)</title></circle>
+<text x="20" y="661">Notification (20/20)</text>
+<path d="M190 657H740" stroke="#d6dde4"/>
+<circle cx="740.00" cy="651" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T02: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="654" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T03: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="657" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T06: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="660" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T07: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="663" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T10: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="651" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T11: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="654" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T14: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="657" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T15: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="660" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T18: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="663" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T19: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="651" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T22: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="654" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T23: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="657" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T26: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="660" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T27: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="663" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T30: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="651" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T31: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="654" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T34: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="657" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T35: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="660" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T38: 315 (timely_success)</title></circle>
+<circle cx="740.00" cy="663" r="3.5" fill="#983f1b" stroke="#983f1b"><title>T39: 315 (timely_success)</title></circle>
+<text x="190" y="680">0</text>
+<text x="740" y="680" text-anchor="end">315</text>
+</g></svg>

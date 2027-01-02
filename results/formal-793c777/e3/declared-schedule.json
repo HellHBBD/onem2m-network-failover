@@ -1,0 +1,99 @@
+{
+  "experiment_id": "formal-793c777-blocked",
+  "evidence_kind": "live",
+  "purpose": "formal",
+  "protocol": {
+    "design": "blocked-recovery",
+    "window_ms": 60000,
+    "warmup_ms": 3000,
+    "script": "BLOCKED_RECOVERY",
+    "steps": [
+      {
+        "at_ms": 0,
+        "scenario": "FAULT_ALL"
+      },
+      {
+        "at_ms": 20000,
+        "scenario": "RECOVER_B"
+      }
+    ]
+  },
+  "schedule": [
+    {
+      "trial_id": "S01",
+      "pair_id": "S01",
+      "order": 1,
+      "condition": "notification",
+      "scenario": "BLOCKED_RECOVERY",
+      "seed": null
+    },
+    {
+      "trial_id": "S02",
+      "pair_id": "S02",
+      "order": 2,
+      "condition": "notification",
+      "scenario": "BLOCKED_RECOVERY",
+      "seed": null
+    },
+    {
+      "trial_id": "S03",
+      "pair_id": "S03",
+      "order": 3,
+      "condition": "notification",
+      "scenario": "BLOCKED_RECOVERY",
+      "seed": null
+    },
+    {
+      "trial_id": "S04",
+      "pair_id": "S04",
+      "order": 4,
+      "condition": "notification",
+      "scenario": "BLOCKED_RECOVERY",
+      "seed": null
+    },
+    {
+      "trial_id": "S05",
+      "pair_id": "S05",
+      "order": 5,
+      "condition": "notification",
+      "scenario": "BLOCKED_RECOVERY",
+      "seed": null
+    }
+  ],
+  "trials": [],
+  "setup_failures": [],
+  "raw_log_mark": {
+    "device": [
+      18649320,
+      890103
+    ],
+    "controller": [
+      18649321,
+      1523898
+    ],
+    "runs": [
+      18649319,
+      13966
+    ],
+    "attempts-device": [
+      18649318,
+      2421521
+    ],
+    "attempts-controller": [
+      18649317,
+      2692283
+    ],
+    "cse": [
+      18649251,
+      3000397
+    ],
+    "device-log": [
+      18649129,
+      34103
+    ],
+    "controller-log": [
+      18649130,
+      72357
+    ]
+  }
+}

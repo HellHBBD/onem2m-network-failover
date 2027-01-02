@@ -140,21 +140,33 @@ def main() -> int:
     except OM2MError as exc:
         note("S04", "identity binding", "PASS" if exc.http_status in (401, 403) else "INCONCLUSIVE",
              f"http={exc.http_status} rsc={exc.rsc}")
-    # A resource's pi is its parent's ID. For an AE's containers that is the AE-ID, which is
-    # also the string that the AE sends as its originator.
+    # A resource's pi is its parent's ID, for an AE's containers the AE-ID. Search everything a
+    # reader can see of a container and its children, not only pi, for the originator of a role.
     for owner, container in (("DEVICE", "telemetry"), ("DEVICE", "state"),
                              ("CONTROLLER", "alarms")):
         path = platform.path(container)
         try:
-            seen = unwrap(clients["VIEWER"].get_resource(path), "cnt").get("pi", "")
+            seen = json.dumps(clients["VIEWER"].tree(path))
         except OM2MError as exc:
             note("S04", f"VIEWER reads the {owner} identity from {path}", "INCONCLUSIVE",
                  f"http={exc.http_status} rsc={exc.rsc}")
             continue
-        found = platform.identities[owner].originator in str(seen)
+        found = [role for role, identity in platform.identities.items()
+                 if role != "VIEWER" and identity.originator in seen]
         note("S04", f"VIEWER reads the {owner} identity from {path}", "GAP" if found else "PASS",
-             f"pi is the {owner} originator, so a reader can act as {owner}; only the loopback "
-             "restriction prevents this" if found else "pi does not contain the originator")
+             f"a reader sees the originator of {', '.join(found)} and can act as it; only the "
+             "loopback restriction prevents this" if found else
+             "neither the container nor its children contain the originator of another role")
+    for owner in ("DEVICE", "CONTROLLER"):
+        public = outsider(platform.ae_id(owner))
+        for container in CONTAINERS:
+            path = platform.path(container)
+            check("S04", f"public AE-ID of {owner}", "RETRIEVE", path, False,
+                  lambda: public.get_resource(path))
+            check("S04", f"public AE-ID of {owner}", "CREATE CIN", path, False,
+                  lambda: public.create_cin(container, payload))
+        name = platform.aes[owner]
+        check("S04", f"public AE-ID of {owner}", "DELETE its AE", name, False, lambda: public.delete(name))
     if platform.settings["cse_base_url"].startswith("https://"):
         note("S04", "CSE transport", "PASS", "TLS with certificate verification")
     else:

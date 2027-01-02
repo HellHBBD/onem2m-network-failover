@@ -5,6 +5,7 @@ from typing import Dict, Optional
 from .clock import parse_iso_ms
 
 _ID_MAX = 128
+OTHER_PATH = {"A": "B", "B": "A"}
 
 
 def canonical(payload) -> str:
@@ -32,7 +33,9 @@ def command_errors(payload) -> Optional[str]:
         return "unexpected or missing fields"
     if not all(_is_id(payload[k]) for k in ("run_id", "command_id", "trigger_event_id")):
         return "invalid identifier"
-    if payload["action"] != "SWITCH_PATH" or payload["from_path"] != "A" or payload["target_path"] != "B":
+    source, target = payload["from_path"], payload["target_path"]
+    if (payload["action"] != "SWITCH_PATH" or source not in ("A", "B") or target not in ("A", "B")
+            or source == target):
         return "unsupported action or path"
     if not _is_ts(payload["issued_at"]):
         return "invalid issued_at"
@@ -64,7 +67,7 @@ def path_fresh(path: Optional[Dict], now_ms: int, freshness_ms: int, sample_ts_m
 
 def path_healthy(path: Optional[Dict], now_ms: int, *, latency_ms: float, loss_pct: float,
                  freshness_ms: int) -> bool:
-    """Backup eligibility: UP, latency < threshold, loss < threshold, and fresh."""
+    """Switch target eligibility: UP, latency < threshold, loss < threshold, and fresh."""
     if not path_fresh(path, now_ms, freshness_ms):
         return False
     lat, loss = path.get("latency_ms"), path.get("packet_loss_pct")

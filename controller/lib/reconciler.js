@@ -1,13 +1,17 @@
 'use strict';
 // CONTRACT §9: correlate one command with ACK and State evidence under a monotonic deadline.
+// Works for either direction. A run may hold many commands, but only one reconciler is current:
+// evidence of an earlier command never matches, because every rule compares the command ID.
 // Pure: the caller passes wall time (nowMs, for record windows) and monotonic time (monoMs).
 
 const { parseIso } = require('./time');
 const { canonical, isAck, isState } = require('./validate');
 
 class CommandReconciler {
-  constructor(command, { t2Mono, timeoutMs = 5000 }) {
+  /** priorCommandId: last applied command when this one was issued (null at the start of a run). */
+  constructor(command, { t2Mono, timeoutMs = 5000, priorCommandId = null }) {
     this.command = command;
+    this.priorCommandId = priorCommandId;
     this.issuedMs = parseIso(command.issued_at);
     this.t2Mono = t2Mono;
     this.timeoutMs = timeoutMs;
@@ -27,6 +31,11 @@ class CommandReconciler {
     if (!isAck(ack)) return { accepted: false, reason: 'invalid', events: [] };
     if (ack.run_id !== this.command.run_id || ack.command_id !== this.command.command_id) {
       return { accepted: false, reason: 'not this command', events: [] };
+    }
+    // SUCCESS must report the target path and FAILED the path the Device stayed on.
+    const { from_path: from, target_path: target } = this.command;
+    if (ack.active_path !== (ack.status === 'SUCCESS' ? target : from)) {
+      return { accepted: false, reason: 'invalid', events: [] };
     }
     const ts = parseIso(ack.timestamp);
     if (ts < this.issuedMs || ts > nowMs) return { accepted: false, reason: 'outside [issued_at, now]', events: [] };
@@ -66,19 +75,24 @@ class CommandReconciler {
     if (acks.length === 0) return null;
     const ack = acks[0];
     const ackTs = parseIso(ack.timestamp);
-    const cid = this.command.command_id;
+    const { command_id: cid, from_path: from, target_path: target } = this.command;
     const all = [...this.states.values()];
-    const bForCmd = all.filter((x) => x.state.active_path === 'B' && x.state.last_command_id === cid);
+    const names = all.filter((x) => x.state.last_command_id === cid);
+    const applied = names.filter((x) => x.state.active_path === target);
     if (ack.status === 'SUCCESS') {
-      const earliestB = bForCmd.length ? Math.min(...bForCmd.map((x) => x.ts)) : null;
-      const contradicting = all.some((x) => x.state.active_path === 'A' &&
-        (x.ts >= ackTs || (earliestB !== null && x.ts > earliestB)));
-      if (contradicting) return { result: 'CONFLICT', reason: 'SUCCESS ACK with later A state' };
-      const evidence = bForCmd.some((x) => x.ts >= this.issuedMs && x.ts <= ackTs);
+      const earliest = applied.length ? Math.min(...applied.map((x) => x.ts)) : null;
+      // While this command is the latest one, nothing legitimate can replace its result.
+      const contradicting = all.find((x) => !applied.includes(x) &&
+        (x.ts >= ackTs || (earliest !== null && x.ts > earliest)));
+      if (contradicting) {
+        return { result: 'CONFLICT', reason: `SUCCESS ACK with later ${contradicting.state.active_path} state` };
+      }
+      const evidence = applied.some((x) => x.ts >= this.issuedMs && x.ts <= ackTs);
       return evidence ? { result: 'SUCCESS' } : null;
     }
-    if (bForCmd.length) return { result: 'CONFLICT', reason: 'FAILED ACK with B applied' };
-    const evidence = all.some((x) => x.state.active_path === 'A' && x.ts >= this.issuedMs && x.ts <= ackTs);
+    if (names.length) return { result: 'CONFLICT', reason: `FAILED ACK with ${target} applied` };
+    const evidence = all.some((x) => x.state.active_path === from &&
+      x.state.last_command_id === this.priorCommandId && x.ts >= this.issuedMs && x.ts <= ackTs);
     return evidence ? { result: 'FAILED' } : null;
   }
 

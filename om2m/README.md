@@ -103,7 +103,7 @@ Node-RED 直接呼叫 CSE 時須注意：
 
 ## 資源與權限
 
-Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身分作為 AE-ID，與資源名稱無關。六個 CNT 各自引用一個 `Network_ACP_<container>`，範本在 [`config/acp/`](../config/acp/)；`limits.json` 為 `mbs`、`mia`、`enc`、`exc` 的設定值。
+兩個 AE 以固定的公開名稱 `C<AE 名稱>`（例如 `CNetwork_Device`）註冊，OM2M 以它作為 AE-ID。這個名稱不在任何專案 ACP 中，沒有權限；Device 與 Controller 執行時使用另外的隨機身分（`OM2M_*_ORIGINATOR`），權限只來自六個 ACP。以較早版本初始化的 CSE 複本會因 AE-ID 不同而被 `init` 拒絕，須重新執行 `prepare-cse` 建立新的複本。六個 CNT 各自引用一個 `Network_ACP_<container>`，範本在 [`config/acp/`](../config/acp/)；`limits.json` 為 `mbs`、`mia`、`enc`、`exc` 的設定值。
 
 | CNT | Device | Controller | Viewer |
 |---|---|---|---|
@@ -123,15 +123,15 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | 限制 | 影響 | 緩解 |
 |---|---|---|
 | `X-M2M-Origin` 只是宣告，沒有綁定身分 | 能連到 CSE 並知道身分字串的程序可冒用該角色 | 身分使用隨機字串，CSE 只綁定 loopback，含身分的檔案只有擁有者能讀 |
-| CNT 的 `pi` 就是所屬 AE 的 AE-ID，也就是該角色的 `X-M2M-Origin` | **任何讀取者（含 Viewer）都能從 `telemetry`、`state` 或 `alarms` 得知 Device 或 Controller 的身分，並冒用它寫入，例如建立命令** | 無法以 ACP 避免，因為 OM2M 不驗證身分。只能在本機（loopback）使用，不可開放給其他主機；能連到 CSE 的程序都必須可信任 |
+| CNT 的 `pi` 就是所屬 AE 的 AE-ID，任何讀取者（含 Viewer）都看得到 | 若 AE-ID 同時是執行身分，讀取者即可冒用該角色 | AE-ID 與執行身分分開，讀取者看不到執行身分。這只避免洩漏，**不是身分驗證**：從其他途徑得知身分的程序仍可冒用，因此 CSE 仍只能在 loopback 使用 |
 | OM2M 預設會把每個請求的身分寫進自己的 `log.out` | 能讀到該檔的人可冒用任何角色 | `prepare-cse` 將 `Router` 與 `RestHttpServlet` 的 logger 調為 `WARN`；沒有 `log4j.configuration` 的 build 會顯示警告。`runtime/om2m` 另為 0700，OM2M 與各服務以 umask 077 啟動。`log.out` 與 `runtime/platform/*.log` 仍視為機密，確認不含身分前不得分享或提交 |
 | 檔案權限在 Windows 與 WSL 的 `/mnt/c` 上無效 | 同一台電腦的其他帳號可能讀到身分 | 在 Linux 或 WSL 自己的檔案系統（例如 `~`）執行 |
 | 通知以公開字串 `/in-cse` 為來源身分（官方發行檔）；先前的 Lab build 則帶出 `adminRequestingEntity` | 訂閱者會得知這個身分 | 經 `prepare-cse` 收緊後，實測 `/in-cse` 建立命令、讀取 `telemetry` 與 `audit`、修改專案 ACP 與 `acp_admin`、刪除訂閱皆為 HTTP 403。`adminRequestingEntity` 仍換成無權限的隨機值；預檢的 `notification origin` 會確認通知不含任何專案身分 |
 | 重疊的 CREATE 會讓 `cni` 永久偏低 | 以 `cni` 判斷筆數會出錯；列舉若在此時被截斷，可能無法察覺 | 每個 writer 逐筆建立；`list_cins` 只在筆數少於 `cni` 時拒絕 |
 | 內建 `acp_admin` 預設給 `/in-cse` 完整權限，且附加於所有資源 | 使用這個公開字串即可寫入命令或刪除資料 | `harden` 收緊；未收緊時 `init` 與 `start` 會警告 |
 | `C` 開頭的身分可直接註冊 AE，不檢查 ACP | 任何能連線者都能新增 AE | 啟動時核對 AE-ID 與所有權，不符即停止 |
-| 建立訂閱只檢查 RETRIEVE | 任何讀取者（含 Viewer）都能加訂閱 | `start` 與 `check` 會拒絕不在清單內的訂閱 |
-| `mbs`、`mia` 只儲存，不會淘汰資料 | 無法以位元組或時間限制保留量 | 以 `mni` 限制筆數 |
+| 建立訂閱只檢查 RETRIEVE（寫死在 core bundle 的 `SubscriptionController`） | 任何讀取者（含 Viewer）都能加訂閱；訂閱不會給予讀取者原本沒有的資料，但會增加通知流量 | 無法以 ACP 分開，因為移除 RETRIEVE 會使 Controller、Device 與 Viewer 無法讀取。`start` 與 `check` 會拒絕不在清單內的訂閱 |
+| `mbs`、`mia` 只儲存，不會淘汰資料 | 無法以位元組或時間限制保留量 | 以 `mni` 限制筆數。實測每筆 CIN 不超過 400 bytes，乘上 `mni` 後每個 CNT 最多約 322 KB，低於設定的 `mbs`；舊資料由 Run ID 與 3 秒新鮮度排除，不依賴 `mia` |
 | `enc` 被忽略，`exc` 沒有效果 | 無法過濾事件或限制通知次數 | B 依契約回查 CIN，忽略其他事件；以 `mni` 與每秒一筆的頻率控制總量 |
 | `ct` 預設只到秒 | 同一秒內 `/la` 與 `mni` 淘汰可能選錯資料 | `prepare-cse` 改為毫秒；未修改的 CSE 會在預檢失敗 |
 | 連續通知失敗會刪除訂閱（出廠值 3，於第 5 次失敗時刪除） | 服務短暫停止後不再收到事件 | `prepare-cse` 將上限提高為 1000000。這是提高而非取消；中斷期間的通知也不會補送，重啟後仍以 `stop`、`start` 重建訂閱 |
@@ -149,6 +149,14 @@ Device 與 Controller 使用 `C` 開頭的身分自行註冊，OM2M 會以該身
 | CSE → Device、Controller 回呼 | 事件內容 | 可被偽造；接收端只當提示並回查 CSE |
 | 啟停工具、Device ↔ Controller | `X-Internal-Token`、run 資料 | token 可被攔截；僅限 loopback |
 | 瀏覽器、測試工具 → Controller | 狀態、`X-Test-Token` | 同上 |
+
+官方發行檔內的 Jetty 可用 `org.eclipse.equinox.http.jetty.https.*` 設定開啟 TLS 1.3，2026-12-31 實測可以連線。專案沒有啟用，因為：
+
+- 所有連線都在同一主機的 loopback，能攔截的特權程序也能讀取設定檔與金鑰。
+- CSE 送出的回呼仍是 HTTP，且 TLS 不會把 `X-M2M-Origin` 綁定到憑證，因此不能解決冒用。
+- 每個請求多一次握手（中位數由 0.6 ms 增為 3.4 ms），會改變實驗條件，並須產生、分發與更新憑證。
+
+要求用戶端憑證（mTLS）時，沒有憑證的連線會被拒絕，但測試所用的憑證也未被接受，因此 mTLS 未驗證。若要讓其他主機連線，需要在 CSE 前加入能驗證身分並檢查 `X-M2M-Origin` 的代理。
 
 ## 測試
 

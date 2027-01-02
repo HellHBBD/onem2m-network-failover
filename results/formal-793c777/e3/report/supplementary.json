@@ -1,0 +1,261 @@
+{
+  "admitted": 5,
+  "declared": 5,
+  "directions": {
+    "A->B": {
+      "admitted": 5,
+      "confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 5,
+        "max": 48,
+        "mean": 34.4,
+        "median": 32,
+        "min": 24,
+        "n": 5,
+        "p95": 48,
+        "sample_stdev": 8.905054744357274
+      },
+      "onset_to_confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 5,
+        "max": 797,
+        "mean": 767.2,
+        "median": 758,
+        "min": 742,
+        "n": 5,
+        "p95": 797,
+        "sample_stdev": 26.090228055729984
+      },
+      "outcomes": {
+        "timely_success": 5
+      }
+    }
+  },
+  "evidence_kind": "live",
+  "experiment_id": "formal-793c777-blocked",
+  "measurement_status": {
+    "in_window": 925,
+    "outside_window": 90
+  },
+  "protocol": {
+    "design": "blocked-recovery",
+    "script": "BLOCKED_RECOVERY",
+    "steps": [
+      {
+        "at_ms": 0,
+        "scenario": "FAULT_ALL"
+      },
+      {
+        "at_ms": 20000,
+        "scenario": "RECOVER_B"
+      }
+    ],
+    "warmup_ms": 3000,
+    "window_ms": 60000
+  },
+  "purpose": "formal",
+  "sequences": [
+    {
+      "checks": {
+        "BLOCKED alarm raised": true,
+        "both paths unhealthy before the recovery": true,
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true,
+        "no command while BLOCKED": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-21b5ac62-4549-410a-b477-0b0298c9f4d2",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 31
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 746
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-75bf67df80094753aae1ca53cabd71cd",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-25e4b858-e395-4d74-9a8c-47d2573ee7d4",
+      "trial_id": "S01",
+      "verified": true
+    },
+    {
+      "checks": {
+        "BLOCKED alarm raised": true,
+        "both paths unhealthy before the recovery": true,
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true,
+        "no command while BLOCKED": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-9077e5a9-8bcf-4675-80d3-c2b8afae66c2",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 24
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 793
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-e2376fad6bb045d0a5ab0123ee1d2cb1",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-036aa73b-ac0d-4f04-98c9-5598b4024352",
+      "trial_id": "S02",
+      "verified": true
+    },
+    {
+      "checks": {
+        "BLOCKED alarm raised": true,
+        "both paths unhealthy before the recovery": true,
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true,
+        "no command while BLOCKED": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-188151aa-14ba-4fc1-81a3-ce0eceb83062",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 37
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 742
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-b593e27bee5341338455b3951f3f2fb2",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-b4206403-217f-47a6-a903-9a9cb05c8207",
+      "trial_id": "S03",
+      "verified": true
+    },
+    {
+      "checks": {
+        "BLOCKED alarm raised": true,
+        "both paths unhealthy before the recovery": true,
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true,
+        "no command while BLOCKED": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-622d41ba-629f-401c-9bc8-6eba79901d9b",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 48
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 758
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-5b3d9f185e224b74a0a00b5c16c8f470",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-12f32f16-922d-4e07-8413-89d4c6e2bfc5",
+      "trial_id": "S04",
+      "verified": true
+    },
+    {
+      "checks": {
+        "BLOCKED alarm raised": true,
+        "both paths unhealthy before the recovery": true,
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true,
+        "no command while BLOCKED": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-e2e4ec2e-9f7e-4062-a8aa-081d0760b7aa",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 32
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 797
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-015d65fd807c4ac7b1ec1f017147f7b9",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-b804ec99-d186-454b-887e-e459a0cc11c4",
+      "trial_id": "S05",
+      "verified": true
+    }
+  ],
+  "setup_failures": [],
+  "verified": 5
+}

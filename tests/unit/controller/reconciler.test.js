@@ -108,3 +108,51 @@ test('future and other-run states are ignored', () => {
   assert.deepEqual(r.addStates([{ ...stateB(100), run_id: 'old' }], NOW, 3), []);
   assert.equal(r.status, 'PENDING');
 });
+
+// Second command of the same run, B->A, after c1 switched A->B.
+const back = { ...cmd, command_id: 'c2', from_path: 'B', target_path: 'A' };
+const mkBack = () => new CommandReconciler(back, { t2Mono: 0, timeoutMs: 5000, priorCommandId: 'c1' });
+const ack2 = (status, dt, extra = {}) => ack(status, dt, { command_id: 'c2', active_path: status === 'SUCCESS' ? 'A' : 'B', ...extra });
+const stateA2 = (dt) => ({ ...stateA(dt), last_command_id: 'c2' });
+
+test('B->A is confirmed only by its own ACK and an A state naming its command', () => {
+  const r = mkBack();
+  const earlier = [stateA(-9000), stateB(-6000)];              // initial A and the result of c1
+  assert.deepEqual(r.addStates(earlier, NOW, 1), []);
+  assert.equal(r.addAck(ack('SUCCESS', -5900), NOW, 2).reason, 'not this command');
+  assert.equal(r.addAck(ack('SUCCESS', 200), NOW, 2).reason, 'not this command');   // c1, delayed
+  assert.equal(r.addAck(ack2('SUCCESS', 200), NOW, 3).accepted, true);
+  assert.equal(r.status, 'PENDING');                           // the initial A state is no evidence
+  assert.deepEqual(r.addStates([stateA2(100)], NOW, 4), [{ type: 'CONFIRMED', late: false }]);
+});
+
+test('an A state without the command ID never confirms B->A', () => {
+  const r = mkBack();
+  r.addAck(ack2('SUCCESS', 200), NOW, 1);
+  assert.deepEqual(r.addStates([stateA(100)], NOW, 2), []);
+  assert.equal(r.status, 'PENDING');
+});
+
+test('B->A failure needs a re-published B state naming the previous command', () => {
+  const r = mkBack();
+  r.addAck(ack2('FAILED', 200), NOW, 1);
+  r.addStates([stateB(-6000)], NOW, 2);
+  assert.equal(r.status, 'PENDING');
+  assert.deepEqual(r.addStates([stateB(150)], NOW, 3), [{ type: 'FAILED', late: false }]);
+});
+
+test('B->A conflicts: B again after success, and FAILED although A was applied', () => {
+  const r = mkBack();
+  r.addAck(ack2('SUCCESS', 200), NOW, 1);
+  r.addStates([stateA2(100)], NOW, 2);
+  assert.deepEqual(r.addStates([stateB(900)], NOW, 3),
+    [{ type: 'CONFLICT', reason: 'SUCCESS ACK with later B state', revoked: true }]);
+  const f = mkBack();
+  f.addStates([stateA2(100)], NOW, 1);
+  assert.equal(types(f.addAck(ack2('FAILED', 200), NOW, 2).events)[0], 'CONFLICT');
+});
+
+test('an ACK reporting the wrong path for its direction is invalid', () => {
+  assert.equal(mkBack().addAck(ack2('SUCCESS', 200, { active_path: 'B' }), NOW, 1).reason, 'invalid');
+  assert.equal(mkBack().addAck(ack2('FAILED', 200, { active_path: 'A' }), NOW, 1).reason, 'invalid');
+});

@@ -6,7 +6,7 @@ from typing import Dict, List, Optional
 
 from om2m.client import (CONTAINERS, CONTROLLER_CONTAINERS, DEVICE_CONTAINERS, OM2MClient,
                          OM2MError, TY_ACP, TY_AE, TY_CNT, children, unwrap)
-from om2m.settings import ROOT, Identity
+from om2m.settings import ROOT, ConfigError, Identity
 
 ACP_DIR = ROOT / "config" / "acp"
 SUBSCRIPTIONS = {
@@ -86,6 +86,16 @@ class Provisioner:
         self.admin = self.client("ADMIN")
         self.aes = {"DEVICE": settings["device_ae_name"],
                     "CONTROLLER": settings["controller_ae_name"]}
+        if any(self.ae_id(role) in {i.originator for i in identities.values()} for role in self.aes):
+            raise ConfigError("a role originator must not equal a public AE-ID")
+
+    def ae_id(self, role: str) -> str:
+        """The AE-ID that an AE is registered under. It is public and holds no permission.
+
+        Every reader sees it as the parent (pi) of the AE's containers. OM2M accepts any
+        originator that an ACP lists, so the originator that a role really uses stays separate.
+        """
+        return "C" + self.aes[role]
 
     def client(self, role: str) -> AdminClient:
         identity = self.identities[role]
@@ -116,9 +126,12 @@ class Provisioner:
             acp_ids[container] = unwrap(self.admin.get_resource(name), "acp")["ri"]
         for role, name in self.aes.items():
             if self.admin.find(name) is None:
-                # Registering as the AE itself makes its originator the AE-ID.
-                self.client(role).create("", TY_AE, {"m2m:ae": {
-                    "rn": name, "api": self.app_id(role), "rr": True}})
+                # OM2M takes a C-prefixed originator of the registration as the AE-ID.
+                AdminClient(base_url=self.settings["cse_base_url"], originator=self.ae_id(role),
+                            auth=self.identities[role].auth, timeout_s=self._timeout_s,
+                            device_ae_name=self.settings["device_ae_name"],
+                            controller_ae_name=self.settings["controller_ae_name"]).create(
+                    "", TY_AE, {"m2m:ae": {"rn": name, "api": self.app_id(role), "rr": True}})
                 log.append(f"created {name}")
             else:
                 log.append(f"reused {name}")
@@ -177,7 +190,7 @@ class Provisioner:
         for role, name in self.aes.items():
             ae = fetch(name, "ae")
             if ae is not None:
-                if ae.get("aei") != self.identities[role].originator:
+                if ae.get("aei") != self.ae_id(role):
                     problems.append(f"{name} belongs to a different AE-ID")
                 if ae.get("api") != self.app_id(role):
                     problems.append(f"{name} was not created by this project")

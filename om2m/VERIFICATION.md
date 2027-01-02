@@ -1,6 +1,64 @@
 # 平台實測紀錄
 
-專案使用 Eclipse 官方發行的 OM2M 1.4.1；[`evidence/`](evidence/) 只保留該版本的原始輸出。其餘各節是先前以自行編譯或課程 Lab build 進行的測試，保留作為歷史紀錄；Lab build 帶有 Lab 5 講義對 `Notifier.java` 的兩處修改（`1.1.0.20261117-0634` 係由實測行為判斷），因此通知來源身分與訂閱刪除行為和官方發行檔不同。
+專案使用 Eclipse 官方發行的 OM2M 1.4.1；[`evidence/`](evidence/) 只保留該版本的原始輸出（`*-demo-v4` 為 Demo v4，檔名含 commit 者為 Demo v3，其餘為 `cae2081`）。其餘各節是先前以自行編譯或課程 Lab build 進行的測試，保留作為歷史紀錄；Lab build 帶有 Lab 5 講義對 `Notifier.java` 的兩處修改（`1.1.0.20261117-0634` 係由實測行為判斷），因此通知來源身分與訂閱刪除行為和官方發行檔不同。
+
+## 結果（Demo v5 的修正）
+
+日期：2026-12-31；commit `e20aa04`，即映像 `localhost/om2m-failover-demo:5` 內的原始碼；Linux、官方發行的 OM2M 1.4.1。
+
+| 項目 | 結果 |
+|---|---|
+| 沒有送完的請求（完全沒有內容、請求行不完整、標頭不完整） | 10 秒後關閉連線，沒有回應內容，log 沒有例外；之後的請求正常 |
+| `EXECUTION_FAIL` → FAILED → `recover A` → `fault A`（兩種模式） | `fault A` 等到新命令的結果才結束，路徑切換為 B、SUCCESS |
+| 新命令也失敗、條件未變時重複 `fault A`、FAILED 後 BLOCKED 再恢復、UNKNOWN | 分別回報 FAILED（3）、FAILED（3）、BLOCKED 後 SUCCESS、維持 UNKNOWN（3） |
+| 非正式演練 | 一組配對、一次雙向、一次 BLOCKED 恢復皆完整並可由分析工具處理 |
+
+v5 沒有修改 Controller、ACP 或資源設定，因此沒有重跑安全檢核與授權矩陣；下一節的結果仍適用。
+
+## 結果（Demo v4 原始碼）
+
+- 日期：2026-12-31；執行時的原始碼與 commit `b453018` 相同，也就是映像 `localhost/om2m-failover-demo:4` 內的原始碼；環境與方法同下一節。
+- 修正：Device 對格式錯誤的 HTTP 請求回應 400；AE-ID 與執行身分分開。
+
+| 項目 | 結果 |
+|---|---|
+| 預檢 | 沒有失敗；`mbs`、`mia`、`enc`、`exc` 仍不支援。原始輸出：[preflight-demo-v4.json](evidence/preflight-demo-v4.json) |
+| W13 安全檢核 | 163 項通過、5 項缺口、4 項平台不支援、6 項資訊，沒有失敗。原始輸出：[security-demo-v4.json](evidence/security-demo-v4.json) |
+| 與 Demo v3 的差異 | 「`pi` 洩漏身分」3 項由缺口變為通過，檢查範圍由 `pi` 擴大為 CNT 及其所有子資源；新增 26 項，確認兩個公開 AE-ID 不能讀寫六個 CNT 或刪除 AE。其餘項目與結果不變 |
+| 授權與格式錯誤矩陣 | 178/178 |
+| Device 的錯誤請求 | 非數字、負數、帶符號、過大的 `Content-Length`、chunked、巢狀過深的 JSON、過長的整數、無法解析的請求行、不完整的 body：皆為 400；停止傳送的連線約 10 秒後結束。例外：請求行沒有送完時，連線同樣會關閉且服務繼續，但 log 會出現 `AttributeError`，已在 Demo v5 修正。之後同一 run 的切換正常 |
+| Notification、Polling | 重播、重複、矛盾 ACK 與 BLOCKED→B→A 各 23/23；CSE 與 Device 中斷（Notification）22/22 |
+| 非正式演練 | 一組配對（兩種模式）、一次雙向、一次 BLOCKED 恢復皆完整並可由分析工具處理 |
+
+仍為缺口的 5 項：讀取者可建立訂閱（Controller 於 `commands`、`telemetry`，Viewer 於 `telemetry`）、沒有身分綁定、明文 HTTP。原因見 [README](README.md#已知限制)。
+
+修正前可重現的 Device 缺陷：非數字的 `Content-Length`、巢狀過深的 JSON 與過長的整數回應 500；無法解析的請求行沒有回應；宣告長度大於實際內容的請求仍被執行；停止傳送的連線沒有時限。
+
+## 結果（Demo v3 原始碼）
+
+- 日期：2026-12-31；commit `629a869`；Linux、OpenJDK 8、官方發行的 OM2M 1.4.1（core bundle SHA-256 `d830dab9…148edea`）。每組測試使用各自的 network namespace、新的身分與新的 CSE 複本，並使用正式的 Device 與 Controller。
+- 測試期間的非 loopback 位址是 namespace 內的虛擬介面，沒有從另一台主機測試。
+
+| 項目 | 結果 |
+|---|---|
+| 預檢 | 沒有失敗；`mbs`、`mia`、`enc`、`exc` 仍不支援。原始輸出：[preflight-629a869.json](evidence/preflight-629a869.json) |
+| W13 安全檢核 | 134 項通過、8 項缺口、4 項平台不支援、6 項資訊，沒有失敗，與 `cae2081` 逐項相同。原始輸出：[security-629a869.json](evidence/security-629a869.json) |
+| `exposure`、`check` | 三個服務執行中時通過；所有監聽位址皆為 loopback |
+| 測試 API | `FAULT_*`、`RECOVER_*` 六種操作：無 token、錯誤 token、以內部 token 代替皆 401；錯誤 Run ID 409；無效情境或格式 400；`TEST_MODE=false` 時即使 token 正確仍為 403。run、路徑與命令皆未改變 |
+| 內部 API | Controller 與 Device 對缺少、錯誤或以 test token 代替的內部 token 皆回 401 |
+| 瀏覽器介面 | 只有 GET；沒有編輯器 API、CORS 標頭或其他檔案 |
+| 偽造、格式錯誤、過期與重複的通知 | 不影響控制；拒絕事件有稽核紀錄並限制頻率 |
+| 秘密外洩檢查 | API 輸出、服務 log 與 `log.out` 皆不含 token 或角色身分 |
+| CSE 無回應約 8 秒（兩種模式） | 沒有誤發命令或假成功；恢復後同一 run 繼續 |
+| 命令送出後 CSE 無回應（兩種模式） | 5 秒時 UNKNOWN，恢復後依證據決定。Device 收到時命令已過期者回報 FAILED，之後條件重新成立才建立新的 Command ID |
+| CSE 中斷期間 reset | 503，不開 gate；CSE 恢復後可建立新 run，部分情況須由操作者 start |
+| Device 無回應 | 503；恢復後仍須操作者 start |
+| CSE 或 Controller 程序終止 | `nf.py start` 停止全部服務，沒有殘留程序；重啟後是新的 A、IDLE run，不重播舊命令 |
+| 舊 run 的命令、ACK、遙測，重複的命令與遙測，矛盾 ACK（兩種模式） | 皆符合契約；矛盾 ACK 撤銷 SUCCESS 為 UNKNOWN，之後不再切換 |
+
+`mbs`、`mia` 不支援的原因也可從官方 core bundle 看出：這兩個值只在 container 的建立、更新與輸出時使用，建立 CIN 時只檢查 `mni`。
+
+當時的小缺陷：Device 收到非數字的 `Content-Length` 時回應 500 而非 400，不影響 run 或其他請求。已在 Demo v4 修正。
 
 ## 結果（官方發行的 1.4.1）
 

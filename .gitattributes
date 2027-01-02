@@ -1,0 +1,8 @@
+# Files that run in Linux, or are copied into the Linux image, must keep LF on Windows checkouts.
+Containerfile text eol=lf
+container/demo.py text eol=lf
+container/release/linux/*.sh text eol=lf
+# Windows release scripts are distributed with CRLF.
+container/release/windows/*.ps1 text eol=crlf
+# Published evidence is checked against SHA256SUMS, so its bytes must not change on checkout.
+results/formal-793c777/** -text

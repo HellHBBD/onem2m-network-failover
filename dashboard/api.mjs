@@ -51,9 +51,10 @@ function validStatus(status, now) {
   if (!Number.isFinite(updated) || updated > now || !Object.hasOwn(status, 'latest_telemetry')) return false;
   const { active_path: path, state_timestamp: time, last_command_id: last, pending_command_id: pending } = status;
   if (path === null ? time !== null : !PATHS.includes(path) || !(utcMillis(time) <= now)) return false;
-  if (path === 'B' ? !id(last) : last !== null) return false;
+  // A run starts on A without a command; every later State names the last applied command.
+  if (last === null ? path === 'B' : path === null || !id(last)) return false;
   if (['PENDING', 'UNKNOWN'].includes(status.control_status) ? !id(pending) : pending !== null) return false;
-  return status.control_status !== 'SUCCESS' || path === 'B';
+  return status.control_status !== 'SUCCESS' || last !== null;
 }
 
 function counts(items, key) {

@@ -20,7 +20,13 @@
         "RECOVERY",
         "ACK_DROP",
         "EXECUTION_FAIL",
-        "ACK_NOTIFY_DROP"
+        "ACK_NOTIFY_DROP",
+        "FAULT_A",
+        "FAULT_B",
+        "FAULT_ALL",
+        "RECOVER_A",
+        "RECOVER_B",
+        "RECOVER_ALL"
       ]
     }
   },

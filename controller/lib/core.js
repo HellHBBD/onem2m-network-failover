@@ -13,10 +13,10 @@
 //   clock:  nowMs(), monoMs();  timers: setTimeout/clearTimeout/setInterval/clearInterval
 
 const errors = require('./errors');
-const { AnomalyDetector, pathUsable } = require('./detector');
+const { AnomalyDetector, otherPath, pathUsable } = require('./detector');
 const { CommandReconciler } = require('./reconciler');
 const { EventLog, TelemetryHistory } = require('./events');
-const { isState, isScenarioResponse } = require('./validate');
+const { canonical, isState, isScenarioResponse, PATH_OPERATIONS } = require('./validate');
 const { isoMs, parseIso, systemClock } = require('./time');
 
 const HINT_LOOKBACK = 10;        // bounded history query when a hint carries no CIN reference
@@ -104,14 +104,14 @@ class ControllerCore {
       history: new TelemetryHistory(),
       events: new EventLog(),
       deviceState: null,
-      preControl: 'IDLE',          // IDLE | BLOCKED until a command exists
-      reconciler: null,
-      commandIssued: false,
+      blocked: false,              // active path persistently abnormal, alternate not usable
+      reconciler: null,            // the latest command; the only one that evidence can settle
+      settled: new Map(),          // earlier command_id -> { status, acks }, never re-evaluated
+      retryAllowed: true,          // false after issuing until the path conditions change
       processedTelemetry: new Set(),
       processedAcks: new Set(),
       hints: { telemetry: { refs: new Map(), job: null }, acknowledgements: { refs: new Map(), job: null } },
       rejections: new Map(),
-      bAlarmed: false,
       dropAckNotify: false,
       ackNotifyDropFor: null,
       pollInFlight: false,
@@ -126,7 +126,9 @@ class ControllerCore {
 
   _control() {
     const r = this.run;
-    return r.reconciler ? r.reconciler.status : r.preControl;
+    const rc = r.reconciler;
+    if (rc && !rc.resolved) return rc.status;  // never hide an unresolved or revoked command
+    return r.blocked ? 'BLOCKED' : rc ? rc.status : 'IDLE';
   }
 
   _alive(gen) {
@@ -502,16 +504,16 @@ class ControllerCore {
     if (receivedAtMs != null) {
       this.measure({ ...base, stage: 'TELEMETRY_RECEIVED', timestamp_ms: receivedAtMs });
     }
-    if (obs.aValid) this.measure({ ...base, stage: 'TELEMETRY_ACQUIRED', timestamp_ms: now });
+    if (obs.activeValid) this.measure({ ...base, stage: 'TELEMETRY_ACQUIRED', timestamp_ms: now });
     if (obs.detected) this.measure({ ...base, stage: 'FAULT_DETECTED', timestamp_ms: now });
   }
 
   _afterCountChange() {
     const run = this.run;
-    if (!run.reconciler && run.preControl === 'BLOCKED' && !run.detector.confirmed) {
-      run.preControl = 'IDLE';
+    if (run.blocked && !run.detector.confirmed) {
+      run.blocked = false;               // the latest command's outcome, if any, shows again
       this._touch();
-      this._audit('CONTROL_STATE', 'IDLE: A anomaly condition cleared');
+      this._audit('CONTROL_STATE', `${this._control()}: path ${run.detector.path} anomaly condition cleared`);
     }
   }
 
@@ -522,26 +524,26 @@ class ControllerCore {
       await this._refreshStates(gen, 'reconciliation');
       if (!this._alive(gen)) return;
     }
-    const control = this._control();
-    if (control === 'SUCCESS' && run.deviceState && run.deviceState.active_path === 'B') {
-      const bad = !obs.bHealthy;          // §4.5: alarm only, never fail back
-      if (bad && !run.bAlarmed) this._alarm('WARNING', 'path B degraded after failover; no automatic failback');
-      run.bAlarmed = bad;
-    }
-    if (run.reconciler) return;           // PENDING/UNKNOWN/SUCCESS/FAILED are not overridden
+    // A FAILED command is not repeated under the conditions it failed in (§4.3).
+    if (!obs.alternateHealthy || (obs.activeValid && !obs.activeAbnormal)) run.retryAllowed = true;
+    const rc = run.reconciler;
+    if (rc && !rc.resolved) return;       // PENDING or UNKNOWN: at most one unresolved command
     if (!run.detector.confirmed) {
       this._afterCountChange();
       return;
     }
-    if (run.commandIssued || !run.deviceState || run.deviceState.active_path !== 'A') return;
-    if (obs.bHealthy) {
+    // Telemetry and Device State must agree on the active path before anything is decided.
+    if (!run.deviceState || run.deviceState.active_path !== obs.path) return;
+    if (obs.alternateHealthy) {
+      if (rc && rc.status === 'FAILED' && !run.retryAllowed) return;
       await this._issueCommand(obs.sample, gen);
       return;
     }
-    if (run.preControl !== 'BLOCKED') {
-      run.preControl = 'BLOCKED';
+    if (!run.blocked) {
+      run.blocked = true;
       this._touch();
-      this._alarm('WARNING', 'path A persistently abnormal but backup path B is unavailable');
+      this._alarm('WARNING',
+        `path ${obs.path} persistently abnormal but alternate path ${otherPath(obs.path)} is unavailable`);
     }
   }
 
@@ -556,7 +558,7 @@ class ControllerCore {
 
   async _issueCommand(sample, gen) {
     const run = this.run;
-    await this.creates.commands; // an earlier run's CREATE must not delay this one after t2
+    await this.creates.commands; // an earlier command's CREATE must not delay this one after t2
     if (!this._alive(gen)) return;
     let h = null;
     try {
@@ -575,17 +577,28 @@ class ControllerCore {
       this.log.warn('command not sent: the triggering sample expired during the peer check');
       return; // a later sample may still qualify
     }
-    run.commandIssued = true; // at most one command ID per run
-    const cmd = { run_id: run.runId, command_id: this.newId('cmd'), action: 'SWITCH_PATH', from_path: 'A',
-      target_path: 'B', trigger_event_id: sample.event_id, issued_at: isoMs(now) };
+    const from = sample.active_path;
+    const cmd = { run_id: run.runId, command_id: this.newId('cmd'), action: 'SWITCH_PATH', from_path: from,
+      target_path: otherPath(from), trigger_event_id: sample.event_id, issued_at: isoMs(now) };
     const t2Mono = this.clock.monoMs();
-    run.reconciler = new CommandReconciler(cmd, { t2Mono, timeoutMs: this.s.ack_timeout_ms });
-    if (run.dropAckNotify) run.ackNotifyDropFor = cmd.command_id;
+    const previous = run.reconciler;     // resolved: checked in _decide on this same queue
+    if (previous) {
+      run.settled.set(previous.command.command_id, { status: previous.status, acks: new Set(previous.acks.keys()) });
+    }
+    const rc = new CommandReconciler(cmd, { t2Mono, timeoutMs: this.s.ack_timeout_ms,
+      priorCommandId: run.deviceState.last_command_id });
+    run.reconciler = rc;
+    run.blocked = false;
+    run.retryAllowed = false;
+    if (run.dropAckNotify) {
+      run.ackNotifyDropFor = cmd.command_id;
+      run.dropAckNotify = false;         // the hook applies to one command
+    }
     this._touch();
-    this._armDeadline(gen);
+    this._armDeadline(gen, rc);
     this.measure({ run_id: run.runId, event_id: sample.event_id, command_id: cmd.command_id,
       stage: 'COMMAND_SENT', timestamp_ms: now });
-    this._audit('COMMAND_SENT', `SWITCH_PATH A->B (trigger ${sample.event_id})`, cmd.command_id);
+    this._audit('COMMAND_SENT', `SWITCH_PATH ${from}->${cmd.target_path} (trigger ${sample.event_id})`, cmd.command_id);
     // Not awaited: an ACK may be reconciled before the CREATE response arrives (F18).
     this._create('commands', cmd, 'command_ack_state').then(
       () => this.log.info(`command ${cmd.command_id} created`),
@@ -602,7 +615,17 @@ class ControllerCore {
       if (!r.accepted && r.reason !== 'duplicate' && r.reason !== 'not this command') {
         this._audit('SECURITY_ACK_REJECTED', r.reason, run.reconciler.command.command_id);
       }
+      if (r.reason === 'not this command') this._checkSettledAck(rec.payload);
       this._handleControlEvents(r.events);
+    }
+  }
+
+  /** An ACK of an earlier command never affects the current one. New content is only recorded. */
+  _checkSettledAck(ack) {
+    const settled = ack.run_id === this.run.runId && this.run.settled.get(ack.command_id);
+    if (settled && !settled.acks.has(canonical(ack))) {
+      this._audit('SECURITY_ACK_REJECTED', `differs from the evidence of the settled ${settled.status} result`,
+        ack.command_id);
     }
   }
 
@@ -628,36 +651,32 @@ class ControllerCore {
     if (run.reconciler) this._handleControlEvents(run.reconciler.addStates(states, now, this.clock.monoMs()));
   }
 
-  _scheduleStateRecheck(gen) {
-    const rc = this.run.reconciler;
-    if (!rc || rc.resolved || rc.conflicted || rc.acks.size === 0) return;
+  _scheduleStateRecheck(gen, rc = this.run.reconciler) {
+    if (!rc || rc !== this.run.reconciler || rc.resolved || rc.conflicted || rc.acks.size === 0) return;
     if (this.clock.monoMs() - rc.t2Mono > rc.timeoutMs) return;
     this._later(STATE_RECHECK_MS, () => this.queue.run(async () => {
       if (!this._alive(gen)) return;
       await this._refreshStates(gen, 'command_ack_state');
-      if (this._alive(gen)) this._scheduleStateRecheck(gen);
+      if (this._alive(gen)) this._scheduleStateRecheck(gen, rc);
     }));
   }
 
-  _armDeadline(gen) {
-    const rc = this.run.reconciler;
+  _armDeadline(gen, rc) {
     const left = rc.t2Mono + rc.timeoutMs - this.clock.monoMs();
-    this._later(Math.max(1, left + 1), () => this._onDeadline(gen));
+    this._later(Math.max(1, left + 1), () => this._onDeadline(gen, rc));
   }
 
   /** Decides at once (§9). Only the reconciliation queries wait behind other CSE queries. */
-  _onDeadline(gen) {
-    if (!this._alive(gen)) return;
-    const events = this.run.reconciler.tick(this.clock.monoMs());
+  _onDeadline(gen, rc) {
+    if (!this._alive(gen) || rc !== this.run.reconciler) return; // a later command has its own timer
+    const events = rc.tick(this.clock.monoMs());
     this._handleControlEvents(events);
-    if (this.run.reconciler.status === 'PENDING') this._armDeadline(gen); // fired at or before 5 s
-    if (events.some((e) => e.type === 'TIMEOUT')) this.queue.run(() => this._reconcileRound(gen, 1));
+    if (rc.status === 'PENDING') this._armDeadline(gen, rc); // fired at or before 5 s
+    if (events.some((e) => e.type === 'TIMEOUT')) this.queue.run(() => this._reconcileRound(gen, rc, 1));
   }
 
-  async _reconcileRound(gen, round) {
-    if (!this._alive(gen)) return;
-    const run = this.run;
-    const rc = run.reconciler;
+  async _reconcileRound(gen, rc, round) {
+    if (!this._alive(gen) || rc !== this.run.reconciler) return;
     if (rc.resolved || rc.conflicted) return; // settled by a query that was already on its way
     try {
       const acks = await this.cse.listCins('acknowledgements', this.s.mni.acknowledgements,
@@ -668,7 +687,7 @@ class ControllerCore {
     }
     if (this._alive(gen)) await this._refreshStates(gen, 'reconciliation');
     if (!this._alive(gen) || rc.resolved || rc.conflicted || round >= RECONCILE_ROUNDS) return;
-    this._later(RECONCILE_GAP_MS, () => this.queue.run(() => this._reconcileRound(gen, round + 1)));
+    this._later(RECONCILE_GAP_MS, () => this.queue.run(() => this._reconcileRound(gen, rc, round + 1)));
   }
 
   _handleControlEvents(events) {
@@ -713,8 +732,9 @@ class ControllerCore {
       if (!isScenarioResponse(resp) || resp.run_id !== this.runId || resp.scenario !== body.scenario) {
         throw errors.dependencyUnavailable('device returned an unexpected scenario response');
       }
-      this.run.dropAckNotify = body.scenario === 'ACK_NOTIFY_DROP';
-      this._audit('SCENARIO_APPLIED', `${body.scenario} applied at ${resp.applied_at}`);
+      if (!PATH_OPERATIONS.includes(body.scenario)) this.run.dropAckNotify = body.scenario === 'ACK_NOTIFY_DROP';
+      // Repeating a path operation changes nothing, so it leaves no record either.
+      if (resp.changed !== false) this._audit('SCENARIO_APPLIED', `${body.scenario} applied at ${resp.applied_at}`);
       return resp;
     } finally {
       this.busy = false;

@@ -172,7 +172,7 @@ class MockAPITest(unittest.TestCase):
             self.assertEqual(self.api(STATUS)["control_status"], "BLOCKED")
             self.assertIn("stale", self.api(EVENTS)["items"][0]["message"])
 
-    def test_post_switch_backup_degrades_without_failback(self):
+    def test_post_switch_degradation_switches_back_with_a_new_command(self):
         with self.running("post-switch"):
             self.now = 5000
             initial = self.api(STATUS)
@@ -184,7 +184,44 @@ class MockAPITest(unittest.TestCase):
             self.assertLess(paths["A"]["latency_ms"], 100)
             self.assertGreaterEqual(paths["B"]["latency_ms"], 100)
             self.assertEqual(after["last_command_id"], initial["last_command_id"])
-            self.assertEqual([e["type"] for e in self.api(EVENTS)["items"]], ["COMMAND", "STATE", "ACK", "ALARM"])
+            self.now = 12000
+            back = self.api(STATUS)
+            self.assertEqual((back["active_path"], back["control_status"]), ("A", "SUCCESS"))
+            self.assertEqual(back["run_id"], initial["run_id"])
+            self.assertNotEqual(back["last_command_id"], initial["last_command_id"])
+            self.assertEqual([e["type"] for e in self.api(EVENTS)["items"]], ["COMMAND", "STATE", "ACK"] * 2)
+
+    def test_path_operations_are_independent_idempotent_and_non_revertive(self):
+        with self.running():
+            run = self.api(STATUS)["run_id"]
+
+            def operate(scenario, changed):
+                reply = self.post(SCENARIO, {"run_id": run, "scenario": scenario})
+                self.assertEqual(reply["changed"], changed, scenario)
+
+            def after(milliseconds):
+                self.now += milliseconds
+                status = self.api(STATUS)
+                paths = status["latest_telemetry"]["paths"]
+                return (status["active_path"], status["control_status"],
+                        "".join(name for name in "AB" if paths[name]["latency_ms"] >= 100))
+
+            operate("FAULT_ALL", True)
+            self.assertEqual(after(4000), ("A", "BLOCKED", "AB"))
+            operate("FAULT_A", False)
+            operate("RECOVER_B", True)
+            self.assertEqual(after(4000), ("B", "SUCCESS", "A"))
+            operate("RECOVER_A", True)
+            self.assertEqual(after(6000), ("B", "SUCCESS", ""))
+            operate("FAULT_B", True)
+            self.assertEqual(after(6000), ("A", "SUCCESS", "B"))
+            operate("RECOVER_B", True)
+            operate("RECOVER_ALL", False)
+            self.assertEqual(after(6000), ("A", "SUCCESS", ""))
+            commands = [e for e in self.api(EVENTS)["items"] if e["type"] == "COMMAND"]
+            self.assertEqual([e["message"] for e in commands], ["Switch A to B: issued", "Switch B to A: issued"])
+            self.assertEqual(len({e["command_id"] for e in commands}), 2)
+            self.assertEqual({e["run_id"] for e in commands}, {run})
 
     def test_reset_discards_scheduled_late_effects_and_old_history(self):
         with self.running():

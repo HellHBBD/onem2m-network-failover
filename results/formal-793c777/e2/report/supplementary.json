@@ -1,0 +1,667 @@
+{
+  "admitted": 10,
+  "declared": 10,
+  "directions": {
+    "A->B": {
+      "admitted": 10,
+      "confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 10,
+        "max": 35,
+        "mean": 27.4,
+        "median": 26.5,
+        "min": 22,
+        "n": 10,
+        "p95": 35,
+        "sample_stdev": 4.141926551202418
+      },
+      "onset_to_confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 10,
+        "max": 2101,
+        "mean": 2067.3,
+        "median": 2062.5,
+        "min": 2054,
+        "n": 10,
+        "p95": 2101,
+        "sample_stdev": 14.189589297948142
+      },
+      "outcomes": {
+        "timely_success": 10
+      }
+    },
+    "B->A": {
+      "admitted": 10,
+      "confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 10,
+        "max": 38,
+        "mean": 27,
+        "median": 24.5,
+        "min": 19,
+        "n": 10,
+        "p95": 38,
+        "sample_stdev": 7.760297817881877
+      },
+      "onset_to_confirmation_ms": {
+        "coverage": 1.0,
+        "eligible": 10,
+        "max": 2077,
+        "mean": 2064.1,
+        "median": 2068.0,
+        "min": 2049,
+        "n": 10,
+        "p95": 2077,
+        "sample_stdev": 10.429125882194858
+      },
+      "outcomes": {
+        "timely_success": 10
+      }
+    }
+  },
+  "evidence_kind": "live",
+  "experiment_id": "formal-793c777-bidirectional",
+  "measurement_status": {
+    "in_window": 1900,
+    "outside_window": 180
+  },
+  "protocol": {
+    "design": "bidirectional",
+    "script": "A_B_A",
+    "steps": [
+      {
+        "at_ms": 0,
+        "scenario": "FAULT_A"
+      },
+      {
+        "at_ms": 15000,
+        "scenario": "RECOVER_A"
+      },
+      {
+        "at_ms": 30000,
+        "scenario": "FAULT_B"
+      },
+      {
+        "at_ms": 45000,
+        "scenario": "RECOVER_B"
+      }
+    ],
+    "warmup_ms": 3000,
+    "window_ms": 60000
+  },
+  "purpose": "formal",
+  "sequences": [
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-501903d5-5d31-4329-8fea-98c9e8cd4995",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 25
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2061
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-d39da607242746ea8b4922d39c18bd85",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-995a92c1-d2b0-4679-b0c6-5061ce238483",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 19
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2071
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-3537e68a20574057905a2536fe91ec83",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-453e5d10-3ecf-48ea-b10d-37268d248595",
+      "trial_id": "S01",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-5cc2d822-d607-4146-9f16-a2c902c08ecb",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 28
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2064
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-e007500ae5494025aadd61376ad023e0",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-a552cdca-9498-4705-92ac-15f7b1ae83c4",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 19
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2049
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-0571ebedb144469db7f38e94d5fcc63c",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-029743f0-74ec-41f7-9501-a53e4840e5e6",
+      "trial_id": "S02",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-ca1b2f91-951d-4abe-a493-8233f6cef222",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 25
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2068
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-e983b6c81c924783b96426e3b0978e79",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-7f1ebe8b-9b66-4a04-a989-39e92889fda8",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 30
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2068
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-08bf9478a9244946ae40bbc94277b219",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-c623c74f-8dda-463d-ad9d-eec92d88d22b",
+      "trial_id": "S03",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-88b63566-f228-49f9-b058-38a7235a5128",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 35
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2101
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-c333fda6ce514497bf70b18e2c85992b",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-8adafb59-8ac0-460a-b6f9-1f606640fc47",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 35
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2073
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-010bf92c6d784639abf9d180a5eefc14",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-93ec3eec-a751-4eef-93d1-2c0e78ff94ac",
+      "trial_id": "S04",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-f66a81b9-dd6c-4e51-8782-2936fc92962e",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 31
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2078
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-6f23b5bb116a47d883542fcf00bdf5d9",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-954f32b5-3547-4dd7-913e-8f35e25ac5df",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 27
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2058
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-f47f4c12d9254052a8dbdfb91c4ef043",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-ceecdc9b-7fa3-4b22-bb87-bbda24593aa7",
+      "trial_id": "S05",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-708eff7c-1928-436c-8a9f-fe850a162d50",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 32
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2055
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-63855feb611240cea5dfc81c14f2bf6e",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-781da556-e965-484d-8966-e2091b13954b",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 38
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2068
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-92a958df9bda44bd8038835b79133b22",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-e90adbed-49ad-43e1-9285-960d632c3b2c",
+      "trial_id": "S06",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-3b3e1a66-786e-4115-b2f5-00ab2a69ebb3",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 22
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2054
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-69a894842d824154bf07da3f1a54040f",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-08f99541-d461-4cde-86cc-204fd517e3cc",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 22
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2049
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-a862a3409b92477c95789b276dabda31",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-2e01427e-9de5-4c56-8c98-ef2367721756",
+      "trial_id": "S07",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-b01a7252-253b-4e0e-ab27-66cb557334e6",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 27
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2059
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-31b70f609a4243189e9663e78ddcfdc6",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-e19e4d10-3774-4b66-b6b1-343e3f8f77a9",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 20
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2055
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-a7135251a74740169862792c3f70896e",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-37363729-a5f2-4283-83a2-19b37d9a61d6",
+      "trial_id": "S08",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-9ec49eff-31c7-4f05-90ce-951ba3cc04f8",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 23
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2074
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-7bb16273daa647be980e47920cb68001",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-fa735b26-d0e9-4dd4-8d5f-17705e09e0cf",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 38
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2077
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-30e3cdab8ad04bef85e8b6ba9f3332b1",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-1c7c0ff6-bc6f-4a14-a902-2fc12747b747",
+      "trial_id": "S09",
+      "verified": true
+    },
+    {
+      "checks": {
+        "correct direction, and no switch without a command": true,
+        "distinct Command IDs": true,
+        "every command confirmed in time": true,
+        "every command follows its operation": true,
+        "every operation was applied": true,
+        "expected number of commands": true,
+        "last applied command is the last one sent": true
+      },
+      "commands": [
+        {
+          "command_id": "cmd-1e2555d2-59e9-4fef-8348-1154997a9fcb",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 26
+          },
+          "correct_direction": true,
+          "direction": "A->B",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2059
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-8900ae67babf48cb90b21284e4b581cf",
+          "within_its_step": true
+        },
+        {
+          "command_id": "cmd-06a9bcdc-dc55-496f-b78f-7baba4836343",
+          "confirmation_ms": {
+            "reason": null,
+            "value": 22
+          },
+          "correct_direction": true,
+          "direction": "B->A",
+          "issues": [],
+          "onset_to_confirmation_ms": {
+            "reason": null,
+            "value": 2073
+          },
+          "outcome": "timely_success",
+          "reason": "Controller confirmation without CONTROL_TIMEOUT",
+          "revoked": false,
+          "timeout": false,
+          "trigger_event_id": "evt-b4107fcd9eb24c0d93634256dddde8cf",
+          "within_its_step": true
+        }
+      ],
+      "issues": [],
+      "run_id": "run-baea15c1-2ad0-4943-bec2-832f55a4e2c5",
+      "trial_id": "S10",
+      "verified": true
+    }
+  ],
+  "setup_failures": [],
+  "verified": 10
+}

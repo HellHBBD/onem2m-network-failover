@@ -128,7 +128,8 @@ class FakeDevice {
 
   async scenario(body) {
     this.calls.push(`scenario:${body.scenario}`);
-    return this.scenarioResponse || { run_id: body.run_id, scenario: body.scenario, applied_at: isoMs(this.time.now) };
+    return this.scenarioResponse || { run_id: body.run_id, scenario: body.scenario, applied_at: isoMs(this.time.now),
+      ...(/^(FAULT|RECOVER)_/.test(body.scenario) ? { changed: this.changed !== false } : {}) };
   }
 }
 
@@ -171,12 +172,13 @@ async function deviceExecutes(h, { success = true, ack = true, notify = true, de
   const cmd = h.cse.payloads('commands').slice(-1)[0];
   await h.time.advance(delayMs, h.core);
   const ts = isoMs(h.time.now);
+  const prior = h.cse.payloads('state').filter((s) => s.run_id === cmd.run_id).at(-1);
   await h.cse.createCin('state', success
-    ? { run_id: cmd.run_id, active_path: 'B', last_command_id: cmd.command_id, timestamp: ts }
-    : { run_id: cmd.run_id, active_path: 'A', last_command_id: null, timestamp: ts });
+    ? { run_id: cmd.run_id, active_path: cmd.target_path, last_command_id: cmd.command_id, timestamp: ts }
+    : { ...prior, timestamp: ts });
   if (!ack) return cmd;
   const rec = await h.cse.createCin('acknowledgements', { run_id: cmd.run_id, command_id: cmd.command_id,
-    status: success ? 'SUCCESS' : 'FAILED', active_path: success ? 'B' : 'A',
+    status: success ? 'SUCCESS' : 'FAILED', active_path: success ? cmd.target_path : cmd.from_path,
     message: success ? 'switched' : 'failed', timestamp: ts });
   if (notify) await h.core.onAckNotification(rec.resource_id);
   await settle(h.core);

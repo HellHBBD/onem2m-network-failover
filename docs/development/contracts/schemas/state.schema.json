@@ -41,6 +41,5 @@
   ],
   "additionalProperties": false,
   "if": {"properties": {"active_path": {"const": "B"}}},
-  "then": {"properties": {"last_command_id": {"type": "string"}}},
-  "else": {"properties": {"last_command_id": {"type": "null"}}}
+  "then": {"properties": {"last_command_id": {"type": "string"}}}
 }

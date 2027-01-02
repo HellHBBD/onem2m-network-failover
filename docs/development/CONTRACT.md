@@ -1,9 +1,11 @@
-# Interface Contract — freeze candidate v0.3
+# Interface Contract — v0.4 (Demo v3)
 
 本文件與 [開發文件索引](README.md) 列出的介面共同構成待凍結版本。所有欄位名稱及 enum 區分大小寫；機器規格定義資料結構，本文定義跨紀錄及執行語意。
 
+v0.4 將單次 A→B 擴充為同一 run 內可多次執行的雙向、非自動切回控制，並新增逐路徑故障操作。v0.4 的正式實驗在 revision `793c777` 執行，見 [`results/formal-793c777/`](../../results/formal-793c777/README.md)。較早的 40 次比較實驗使用 v0.3（revision `add1845ebf77c2a99419f0d576d8d3c8fe4b62d4`）；其結果只描述該版本，不因本次修改而重新解釋。版本差異與驗證狀態見 [Demo v3](demo-v3.md)。
+
 ## 1. Scope and environment
-單一 IN-CSE、Device AE（Python）、Controller AE（Node-RED）、Dashboard（原生 Web）。兩條路徑 A/B；初始 A；A 持續異常且 B 健康時只執行 A→B。主路徑恢復不自動切回；B 後續異常發出警報，不加入自動 failback。此為控制應用模擬，非真實封包路由。暫不做 Mininet、多路徑、AI、跨 CSE 或大型壓測。
+單一 IN-CSE、Device AE（Python）、Controller AE（Node-RED）、Dashboard（原生 Web）。兩條路徑 A/B；初始 A；目前路徑持續異常且另一路徑健康、資料新鮮時切換到另一路徑，A→B 與 B→A 規則相同。原路徑恢復不觸發切回（非 failback）；只有目前路徑再次持續異常才會再切換。此為控制應用模擬，非真實封包路由。暫不做 Mininet、多路徑、AI、跨 CSE 或大型壓測。
 
 基準部署在同一受控主機或隔離環境，使用專案專用資源。連接埠、URL、身分與限制依 [安全與設定](security-config.md)；CSE 線路能力須經 [平台 preflight](platform-preflight.md) 驗證。
 
@@ -41,18 +43,22 @@ ACP resources (six policies, one per CNT)
 [JSON Schemas](contracts/schemas/) 是欄位與 enum 的機器可讀規格；[fixtures](contracts/fixtures/) 為參考。所有時間使用 UTC RFC 3339，例 `2026-01-01T00:00:00.000Z`。數值 latency_ms >=0、packet_loss_pct 0–100。每個獨立 demo/test run 具有唯一 run_id；同一 run 的 sequence 從 1 遞增、event_id/command_id 全域唯一，重送同命令沿用 ID 和 payload。每次重設必須換 run_id，不能誤接舊事件。Command 與 ACK 使用同一 command_id/run_id。重複 ID 但不同 payload 視為衝突，拒絕並稽核。
 
 - **Telemetry**: run_id, event_id, sequence, timestamp, active_path, paths.A/B (latency_ms, packet_loss_pct, status UP/DOWN, measured_at)。timestamp 為資料產生時間；各路徑 measured_at 可不同以模擬過期。上傳前另記錄 send timestamp t0，避免將模擬延遲與處理時間混淆。
-- **Command**: run_id, command_id, action=SWITCH_PATH, from_path=A, target_path=B, trigger_event_id, issued_at。Device 驗證 run、格式、目前路徑、備援健康及 command 是否已執行。
-- **State**: run_id, active_path, last_command_id, timestamp。A 必為 null，B 必為成功命令 ID。啟動／reset 發布 A、null。執行成功先改本機狀態，再發布 state，最後發布 ACK；合法命令執行失敗且未切換時，在 FAILED ACK 前重新發布當下 A、null 的 state。若發布失敗可有界重試同一結果，不重複切換。timestamp 為實際觀測時間，不需每秒重寫。
-- **ACK**: run_id, command_id, status=SUCCESS/FAILED, active_path（SUCCESS 為 B、FAILED 為 A）, message, timestamp。單一程序生命週期內去重；重啟依 §8 重新協調，不承諾跨重啟 exactly-once。
+- **Command**: run_id, command_id, action=SWITCH_PATH, from_path, target_path（兩者必不同，A→B 或 B→A）, trigger_event_id, issued_at。Device 驗證 run、格式、`from_path` 等於目前路徑、目標路徑健康及 command 是否已執行。
+- **State**: run_id, active_path, last_command_id, timestamp。last_command_id 為本 run 最近一次成功套用的命令 ID（任一方向）；尚未套用任何命令時為 null，此時必為 A。啟動／reset 發布 A、null。執行成功先改本機狀態，再發布 state，最後發布 ACK；合法命令執行失敗且未切換時，在 FAILED ACK 前重新發布未改變的路徑與 last_command_id。若發布失敗可有界重試同一結果，不重複切換。timestamp 為實際觀測時間，不需每秒重寫。
+- **ACK**: run_id, command_id, status=SUCCESS/FAILED, active_path（SUCCESS 為該命令的 target_path、FAILED 為 from_path）, message, timestamp。單一程序生命週期內去重；重啟依 §8 重新協調，不承諾跨重啟 exactly-once。
 - **Alarm**: run_id, alarm_id, severity, reason, timestamp。
 - **Audit**: run_id, event_id, actor, action, result, timestamp, command_id（可 null）。不要記錄憑證；越權測試結果由實際測試或平台日誌佐證。
 
 ## 4. Control semantics (B)
-1. 每秒上傳 A/B。以判斷當下 UTC 時間算 `age = now − measured_at`；兩路均適用 `0 ≤ age ≤ 3s`。`measured_at ≤ telemetry.timestamp ≤ now`；格式錯誤、缺值、未來或超齡為不可用。Device 在執行前用同一規則檢查其當下 B 量測。跨程序使用可比較時鐘。
-2. 只有新、連續、有效且新鮮的 **A 觀測** 累計 A 異常；A 的 latency ≥100 ms、loss ≥10% 或 DOWN 均為異常。正常 A 重設為 0。忽略已識別的重複、較舊 sequence 或其他 run，不更新觀測或計數；拒絕同 ID 或同 run/sequence 的衝突內容並記錄。當前 run 的新樣本結構錯誤、A 不可用，或無法判定當前資料的 sequence 時，中斷連續計數；可辨識的新 sequence 仍作為已見水位。遇缺口先歸零，當前有效異常 A 可計為 1。最後有效 A 超過 3 秒或尚無資料時清除連續計數，不以靜默補樣。B 的陳舊量測不算 B 的新觀測，不影響另一筆有效 A 的計數，但禁止切換。
-3. 只有 run ready、最新 Device state 為 A、A 連續至少 3 筆異常，且同筆 B 為 UP、latency <100 ms、loss <10% 並新鮮，才可建立命令。沒有新建命令資格的已確認 A 異常若僅因 B 不可用，標 BLOCKED 並發出狀態變化警報；A 的連續條件消失則回 IDLE，條件持續且新樣本的 B 恢復健康則可進入 PENDING。PENDING、UNKNOWN、SUCCESS 或 FAILED 不受 BLOCKED/IDLE 規則覆寫。每個 run 至多建立一個 Command ID；要再嘗試應初始化新 run。
-4. Device 只處理已透過 CSE 核對的命令，驗證 run、格式、初始 A 與 B 健康，在修改本機狀態前再次檢查 generation。跨 run、無效或衝突命令拒絕並記錄；已合法接收但未能執行的命令依 §9 發布結果。
-5. 切換後 B 品質不佳只發警報；不發 B→A 命令、不自動 failback。路徑健康由最新量測判斷，不以歷史控制結果代表目前健康。控制結果只依 §9 更新。
+1. 每秒上傳 A/B。以判斷當下 UTC 時間算 `age = now − measured_at`；兩路均適用 `0 ≤ age ≤ 3s`。`measured_at ≤ telemetry.timestamp ≤ now`；格式錯誤、缺值、未來或超齡為不可用。Device 在執行前用同一規則檢查其當下目標路徑量測。跨程序使用可比較時鐘。
+2. 以下以「目前路徑」指該筆 telemetry 的 active_path，「備援」指另一路徑。只有新、連續、有效且新鮮的 **目前路徑觀測** 累計異常；其 latency ≥100 ms、loss ≥10% 或 DOWN 均為異常。正常觀測重設為 0；樣本的目前路徑與前一筆不同時（完成切換）重新由 0 計數，不沿用另一路徑的次數。忽略已識別的重複、較舊 sequence 或其他 run，不更新觀測或計數；拒絕同 ID 或同 run/sequence 的衝突內容並記錄。當前 run 的新樣本結構錯誤、目前路徑不可用，或無法判定當前資料的 sequence 時，中斷連續計數；可辨識的新 sequence 仍作為已見水位。遇缺口先歸零，當前有效異常觀測可計為 1。目前路徑最後有效觀測超過 3 秒或尚無資料時清除連續計數，不以靜默補樣。備援的陳舊量測不影響目前路徑的計數，但禁止切換。
+3. 只有 run ready、最新 Device state 與樣本的目前路徑一致、該路徑連續至少 3 筆異常、同筆備援為 UP、latency <100 ms、loss <10% 並新鮮，且沒有未解命令，才可建立命令。僅因備援不可用而不能切換時標 BLOCKED 並發出狀態變化警報，不建立命令；條件持續且新樣本的備援恢復健康則進入 PENDING。目前路徑的連續條件消失則解除 BLOCKED。
+   - 同一 run 可有多個命令，但同時最多一個未解；每個命令有新的 Command ID，證據依 §9 各自核對。
+   - 對外 control_status 依序取：未解命令的 PENDING／UNKNOWN；BLOCKED；最近一個命令的 SUCCESS／FAILED；從未有命令則為 IDLE。因此 BLOCKED 不會隱藏未解結果，解除後恢復顯示最近的控制結果。
+   - UNKNOWN（含證據衝突）期間不建立任何新命令，直到取得晚到的完整證據或開始新 run。
+   - FAILED 後不以相同條件重複嘗試；須先觀測到目前路徑恢復健康，或備援曾不可用，才可為之後的異常建立新命令。
+4. Device 只處理已透過 CSE 核對的命令，驗證 run、格式、`from_path` 為目前路徑與目標路徑健康，在修改本機狀態前再次檢查 generation。跨 run、無效或衝突命令拒絕並記錄；已合法接收但未能執行的命令依 §9 發布結果。
+5. 切換後以新的目前路徑套用相同規則；原路徑恢復健康不建立命令。路徑健康由最新量測判斷，不以歷史控制結果代表目前健康。控制結果只依 §9 更新。
 
 ### Experimental telemetry acquisition
 
@@ -70,6 +76,15 @@ For Polling only, omit the telemetry SUB from the experimental deployment and ig
 
 reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 run 的故障／傳輸條件，不能直接改變 active_path；套用成功不代表切換成功。
 
+v0.4 在同一端點、同一授權下新增逐路徑操作，只改變指定路徑的品質，另一路徑、run、歷史與已設定的測試 hook 均不變：
+
+| Scenario | 效果 |
+|---|---|
+| FAULT_A / FAULT_B / FAULT_ALL | 指定路徑自下一筆起持續異常（200 ms、20%）。 |
+| RECOVER_A / RECOVER_B / RECOVER_ALL | 指定路徑自下一筆起恢復正常並重新更新量測時間。 |
+
+這六項的成功回應另含必填布林 `changed`。`changed=false` 表示指定路徑原本已是該狀態：不產生 audit 事件或 CIN。原有情境的效果與回應格式不變，且仍同時設定兩條路徑。
+
 情境（由 B 實作、C 驗收）：
 
 | Scenario | 精確觸發條件與效果 |
@@ -85,7 +100,7 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 | ACK_NOTIFY_DROP | 等同 PERSISTENT；正常發布 state/ACK CIN，但 Controller 測試 hook 忽略該命令的 ACK 通知；逾時後以 CSE 查詢核對成功。不是宣稱 CSE 本身丟包。 |
 | EXECUTION_FAIL | 等同 PERSISTENT；下一個合法命令執行前模擬失敗，保留 A，發布 FAILED ACK 與實際 state。 |
 
-情境成功回應 `applied_at` 是 Device 已套用設定的時間；STALE_BACKUP 的 A 異常延後生效，t_fault 另記實際異常開始。故障旗標只作用於當前 run，reset 清除。重複事件／命令與晚到舊命令由 B 提供可重現測試 hook 或 fixture，不需對外新增一般 API。每個 testcase 除 RECOVERY/duplicate 測試外從新 run 開始。失敗命令不自動產生新 ID；本 run 結束後以 reset 重試。
+情境成功回應 `applied_at` 是 Device 已套用設定的時間；STALE_BACKUP 的 A 異常延後生效，t_fault 另記實際異常開始。故障旗標只作用於當前 run，reset 清除。重複事件／命令與晚到舊命令由 B 提供可重現測試 hook 或 fixture，不需對外新增一般 API。每個 testcase 除 RECOVERY/duplicate 測試外從新 run 開始。失敗命令不以相同條件自動重試（§4.3）。以上原有情境以初始路徑 A 描述。
 
 ## 7. Timing and measurements (B instruments; C evaluates)
 各時間以同一主機的可比較時鐘記錄（UTC epoch ms 或 RFC3339 UTC）；同一程序內 timeout 用 monotonic clock。跨程序時鐘不一致或時鐘跳變造成負值時標記無效。記錄 run_id、event_id、command_id、時間及結果。
@@ -98,8 +113,8 @@ reset 並不刪除 CSE 歷史；成功條件見 §8。scenario 只改變當前 r
 | FAULT_INJECTED | t_fault | device |
 | TELEMETRY_SENT | t0（每筆；首次送出） | device |
 | TELEMETRY_RECEIVED | t1（首個有效通知） | controller |
-| TELEMETRY_ACQUIRED | t_acq: first serialized admission of a new, authoritative, valid, fresh A observation into the shared §4 logic, in either mode | controller |
-| FAULT_DETECTED | Timestamp of a transition to three consecutive valid abnormal A observations, before B eligibility is considered | controller |
+| TELEMETRY_ACQUIRED | t_acq: first serialized admission of a new, authoritative, valid, fresh observation of the active path (A before the first switch) into the shared §4 logic, in either mode | controller |
+| FAULT_DETECTED | Timestamp of a transition to three consecutive valid abnormal observations of the active path, before eligibility of the alternate is considered | controller |
 | COMMAND_SENT | t2（首次送出） | controller |
 | COMMAND_EXECUTED | t3（成功或失敗） | device |
 | CONTROL_CONFIRMED | t4（ACK + State 證據完整） | controller |
@@ -138,13 +153,13 @@ Start 與 test reset 共用 B 的 coordinator，並與 scenario 序列化：Cont
 
 Controller 在開始第一次 POST 前，先在同一序列化步驟安裝 PENDING、命令關聯及 monotonic `t2`。完整證據進入此序列化判斷時 `elapsed ≤ 5s` 視為準時（等於 5 秒時證據優先；計時器僅在 `elapsed > 5s` 將未解命令轉為逾時）。即使 HTTP 回應未完成，也接受已核對 CSE 的合法 ACK；HTTP 成功只代表 CIN 已建立，通知成功只代表送達。CREATE 回應失敗、不明或逾時只記錄傳輸結果，不覆蓋控制證據，也不當作未執行；維持 PENDING 至證據完整或 deadline。本版不自動重送命令。
 
-只接納當前 run 且與該 Command ID 匹配的 ACK，ACK 時間須在 `[issued_at, now]`；State 必須同 run 且不是未來資料，作為執行證據的時間須在 `[issued_at, ACK.timestamp]`。成功 State 的 `last_command_id` 必須為該命令；失敗證據為 Device 在失敗 ACK 之前重發的 A/null 回報。單獨的 State 仍可更新 Dashboard 觀測，但不能證明命令結果。ACK 相同 payload 視為重複，不重設期限；同一 run/command 的不同合法 ACK payload 視為衝突，不以最後到達者覆蓋。各次查詢失敗不撤銷已完整確認的證據，但新發現的真實矛盾依下表處理。
+只接納當前 run 且與該 Command ID 匹配的 ACK，ACK 時間須在 `[issued_at, now]`；State 必須同 run 且不是未來資料，作為執行證據的時間須在 `[issued_at, ACK.timestamp]`。以下「目標」與「來源」指該命令的 target_path 與 from_path。成功 State 的 `last_command_id` 必須為該命令；失敗證據為 Device 在失敗 ACK 之前重發的來源路徑與先前的 last_command_id。較早命令的 ACK 或 State 永不能確認較晚的命令；已結案命令若收到內容不同的 ACK，只記安全稽核，不改變目前結果。單獨的 State 仍可更新 Dashboard 觀測，但不能證明命令結果。ACK 相同 payload 視為重複，不重設期限；同一 run/command 的不同合法 ACK payload 視為衝突，不以最後到達者覆蓋。各次查詢失敗不撤銷已完整確認的證據，但新發現的真實矛盾依下表處理。
 
 | 證據 | 結果 |
 |---|---|
-| 兩筆合法 ACK 互相矛盾、FAILED 與同命令已套用 B 並存，或 SUCCESS 與同 run 在 ACK 時刻或之後仍為 A 的 State 並存 | UNKNOWN；即使先前已確認也撤銷，保留 pending_command_id、記錄衝突，不再推定結果，等待新 run。早於成功 ACK 且未晚於已套用 B 證據的 A 不構成衝突；若另有 B 證據，時間晚於 B 的 A 也構成衝突。 |
-| 唯一匹配 SUCCESS ACK，且有一致的 B State | SUCCESS；首次完整證據晚於 deadline 時，先記 CONTROL_TIMEOUT，再記晚到成功，不算準時。 |
-| 唯一匹配 FAILED ACK（active_path=A），且有一致的 A/null State、無相反證據 | FAILED；在 deadline 後才得知則先記 CONTROL_TIMEOUT，再記失敗。 |
+| 兩筆合法 ACK 互相矛盾、FAILED 與同命令已套用目標並存，或 SUCCESS 與同 run 在 ACK 時刻或之後仍為來源的 State 並存（下一個命令發出後的 State 不用來判斷前一個命令） | UNKNOWN；即使先前已確認也撤銷，保留 pending_command_id、記錄衝突，不再推定結果，等待新 run。早於成功 ACK 且未晚於已套用目標證據的來源 State 不構成衝突；若另有目標證據，時間晚於它的來源 State 也構成衝突。 |
+| 唯一匹配 SUCCESS ACK，且有一致的目標 State | SUCCESS；首次完整證據晚於 deadline 時，先記 CONTROL_TIMEOUT，再記晚到成功，不算準時。 |
+| 唯一匹配 FAILED ACK（active_path 為來源），且有一致的來源 State、無相反證據 | FAILED；在 deadline 後才得知則先記 CONTROL_TIMEOUT，再記失敗。 |
 | 證據缺失或暫無法查得 | 未解命令在期限內為 PENDING；期限一過先標 UNKNOWN、記一次 CONTROL_TIMEOUT 並開始核對。舊 run 資料忽略。 |
 
 處理 ACK 後查 State；期限內 State 尚未可見可有界重查。逾時後立即開始最多 3 輪保留歷史查詢（兩容器各一次，每次查詢整體 timeout ≤5 秒，輪間 1 秒）；ACK 依 run/command 過濾，State 依上表核對，不能只看最新 ACK。晚到有效通知可觸發核對；不同來源找到相同 ACK 不另計。未找到不是未執行證據。Device 對相同命令與 payload 重用原 ACK（ACK_DROP 除外），不再執行；同一 ID 不同 payload 拒絕並稽核。若未來增加有界重傳，必須重用 ID 和 payload。

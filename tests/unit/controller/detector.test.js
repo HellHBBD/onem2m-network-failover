@@ -19,7 +19,7 @@ test('three consecutive abnormal A samples confirm, with one detection transitio
   assert.deepEqual(r.map((x) => x.count), [1, 2, 3, 4]);
   assert.deepEqual(r.map((x) => x.detected), [false, false, true, false]);
   assert.equal(d.confirmed, true);
-  assert.equal(r[2].bHealthy, true);
+  assert.equal(r[2].alternateHealthy, true);
 });
 
 test('threshold boundaries count as abnormal (F17)', () => {
@@ -27,26 +27,26 @@ test('threshold boundaries count as abnormal (F17)', () => {
     { latency_ms: 20, packet_loss_pct: 10, status: 'UP' },
     { latency_ms: 20, packet_loss_pct: 0, status: 'DOWN' }]) {
     const d = new AnomalyDetector(RUN);
-    assert.equal(feed(d, [[1, { a }]])[0].aAbnormal, true);
+    assert.equal(feed(d, [[1, { a }]])[0].activeAbnormal, true);
   }
   const d = new AnomalyDetector(RUN);
-  assert.equal(feed(d, [[1, { a: { latency_ms: 99.9, packet_loss_pct: 9.99, status: 'UP' } }]])[0].aAbnormal, false);
+  assert.equal(feed(d, [[1, { a: { latency_ms: 99.9, packet_loss_pct: 9.99, status: 'UP' } }]])[0].activeAbnormal, false);
 });
 
 test('B health boundaries: latency 100 or loss 10 is not healthy', () => {
   const d = new AnomalyDetector(RUN);
   const r = feed(d, [[1, { b: { latency_ms: 100, packet_loss_pct: 0, status: 'UP' } }],
     [2, { b: { latency_ms: 20, packet_loss_pct: 10, status: 'UP' } }], [3, {}]]);
-  assert.deepEqual(r.map((x) => x.bHealthy), [false, false, true]);
+  assert.deepEqual(r.map((x) => x.alternateHealthy), [false, false, true]);
 });
 
 test('freshness: age exactly 3000 ms is valid, 3001 ms is not (F17)', () => {
   const d = new AnomalyDetector(RUN);
   const ok = d.observe(sample(RUN, 1, at(1), { a: bad() }), at(1) + 3000);
-  assert.equal(ok.aValid, true);
+  assert.equal(ok.activeValid, true);
   const d2 = new AnomalyDetector(RUN);
   const stale = d2.observe(sample(RUN, 1, at(1), { a: bad() }), at(1) + 3001);
-  assert.equal(stale.aValid, false);
+  assert.equal(stale.activeValid, false);
   assert.equal(stale.count, 0);
 });
 
@@ -54,15 +54,15 @@ test('stale B does not count as healthy but A still counts (F05)', () => {
   const d = new AnomalyDetector(RUN);
   const r = feed(d, [[1, { a: bad(), bAgeMs: 3500 }], [2, { a: bad(), bAgeMs: 4500 }], [3, { a: bad(), bAgeMs: 5500 }]]);
   assert.equal(r[2].count, 3);
-  assert.equal(r[2].bUsable, false);
-  assert.equal(r[2].bHealthy, false);
+  assert.equal(r[2].alternateUsable, false);
+  assert.equal(r[2].alternateHealthy, false);
 });
 
 test('future timestamps are unusable and break the run', () => {
   const d = new AnomalyDetector(RUN);
   feed(d, [[1, { a: bad() }], [2, { a: bad() }]]);
   const future = d.observe(sample(RUN, 3, at(3) + 5000, { a: bad() }), at(3));
-  assert.equal(future.aValid, false);
+  assert.equal(future.activeValid, false);
   assert.equal(d.count, 0);
 });
 
@@ -137,4 +137,34 @@ test('a normal A resets the count (TRANSIENT, F02)', () => {
   assert.deepEqual(r.map((x) => x.count), [1, 0, 1, 2]);
   assert.equal(d.confirmed, false);
   assert.equal(isoMs(at(0)), '2026-01-01T00:00:00.000Z');
+});
+
+test('the count follows the active path and restarts after a switch', () => {
+  const d = new AnomalyDetector(RUN);
+  const B = { active: 'B' };
+  const r = feed(d, [[1, { a: bad() }], [2, { a: bad() }], [3, { a: bad() }],
+    [4, { ...B, a: bad() }],                                   // A still bad, but B is active now
+    [5, { ...B, b: bad() }], [6, { ...B, b: bad() }], [7, { ...B, b: bad() }],
+    [8, { a: healthy(), b: bad() }]]);
+  assert.deepEqual(r.map((x) => x.path), ['A', 'A', 'A', 'B', 'B', 'B', 'B', 'A']);
+  assert.deepEqual(r.map((x) => x.count), [1, 2, 3, 0, 1, 2, 3, 0]);
+  assert.deepEqual(r.map((x) => x.detected), [false, false, true, false, false, false, true, false]);
+  assert.equal(r[6].alternateHealthy, true);
+});
+
+test('abnormal samples before a switch never add to the new active path', () => {
+  const d = new AnomalyDetector(RUN);
+  const both = { a: bad(), b: bad() };
+  const r = feed(d, [[1, both], [2, both], [3, both], [4, { ...both, active: 'B' }]]);
+  assert.deepEqual(r.map((x) => x.count), [1, 2, 3, 1]);
+});
+
+test('with B active, a stale A is not a usable target and a stale B breaks the count', () => {
+  const d = new AnomalyDetector(RUN);
+  const staleA = sample(RUN, 1, at(1), { active: 'B', b: bad() });
+  staleA.paths.A.measured_at = isoMs(at(1) - 3001);
+  const r = d.observe(staleA, at(1));
+  assert.deepEqual([r.count, r.alternateUsable, r.alternateHealthy], [1, false, false]);
+  const staleB = d.observe(sample(RUN, 2, at(2), { active: 'B', b: bad(), bAgeMs: 3001 }), at(2));
+  assert.deepEqual([staleB.activeValid, staleB.count], [false, 0]);
 });

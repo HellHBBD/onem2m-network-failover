@@ -1,0 +1,147 @@
+{
+  "experiment_id": "formal-793c777-bidirectional",
+  "evidence_kind": "live",
+  "purpose": "formal",
+  "protocol": {
+    "design": "bidirectional",
+    "window_ms": 60000,
+    "warmup_ms": 3000,
+    "script": "A_B_A",
+    "steps": [
+      {
+        "at_ms": 0,
+        "scenario": "FAULT_A"
+      },
+      {
+        "at_ms": 15000,
+        "scenario": "RECOVER_A"
+      },
+      {
+        "at_ms": 30000,
+        "scenario": "FAULT_B"
+      },
+      {
+        "at_ms": 45000,
+        "scenario": "RECOVER_B"
+      }
+    ]
+  },
+  "schedule": [
+    {
+      "trial_id": "S01",
+      "pair_id": "S01",
+      "order": 1,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S02",
+      "pair_id": "S02",
+      "order": 2,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S03",
+      "pair_id": "S03",
+      "order": 3,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S04",
+      "pair_id": "S04",
+      "order": 4,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S05",
+      "pair_id": "S05",
+      "order": 5,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S06",
+      "pair_id": "S06",
+      "order": 6,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S07",
+      "pair_id": "S07",
+      "order": 7,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S08",
+      "pair_id": "S08",
+      "order": 8,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S09",
+      "pair_id": "S09",
+      "order": 9,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    },
+    {
+      "trial_id": "S10",
+      "pair_id": "S10",
+      "order": 10,
+      "condition": "notification",
+      "scenario": "A_B_A",
+      "seed": null
+    }
+  ],
+  "trials": [],
+  "setup_failures": [],
+  "raw_log_mark": {
+    "device": [
+      18649320,
+      743003
+    ],
+    "controller": [
+      18649321,
+      1223138
+    ],
+    "runs": [
+      18649319,
+      11266
+    ],
+    "attempts-device": [
+      18649318,
+      2021521
+    ],
+    "attempts-controller": [
+      18649317,
+      2220233
+    ],
+    "cse": [
+      18649273,
+      10446646
+    ],
+    "device-log": [
+      18649129,
+      24803
+    ],
+    "controller-log": [
+      18649130,
+      58157
+    ]
+  }
+}

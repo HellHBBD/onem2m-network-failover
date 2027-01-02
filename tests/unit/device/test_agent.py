@@ -180,7 +180,115 @@ class ScenarioTests(AgentTestCase):
         self.assertGreaterEqual(s["paths"]["B"]["latency_ms"], 100)
 
 
+class PathOperationTests(AgentTestCase):
+    def quality(self):
+        paths = self.tick()[0]["paths"]
+        return "".join(name for name in "AB" if paths[name]["latency_ms"] >= 100)
+
+    def operate(self, scenario):
+        reply = self.agent.apply_scenario({"run_id": "run-1", "scenario": scenario})
+        assert_valid("scenario-response", reply)
+        return reply["changed"]
+
+    def test_every_combination_is_reachable_and_paths_are_independent(self):
+        self.start_run()
+        for scenario, changed, faulty in (
+                ("FAULT_A", True, "A"), ("FAULT_B", True, "AB"), ("RECOVER_A", True, "B"),
+                ("FAULT_B", False, "B"), ("FAULT_ALL", True, "AB"), ("RECOVER_B", True, "A"),
+                ("RECOVER_B", False, "A"), ("RECOVER_ALL", True, ""), ("RECOVER_ALL", False, ""),
+                ("FAULT_ALL", True, "AB"), ("FAULT_A", False, "AB")):
+            with self.subTest(scenario=scenario, faulty=faulty):
+                self.assertEqual(self.operate(scenario), changed)
+                self.assertEqual(self.quality(), faulty)
+        self.assertEqual(len(self.cse.payloads("state")), 1)      # no path or state change
+
+    def test_path_operations_combine_with_scenarios(self):
+        run = self.start_run()
+        self.agent.apply_scenario({"run_id": run, "scenario": "LINK_DOWN"})
+        self.assertFalse(self.operate("FAULT_A"))                 # DOWN already counts as faulted
+        self.operate("FAULT_B")
+        paths = self.tick()[0]["paths"]
+        self.assertEqual(paths["A"]["status"], "DOWN")
+        self.agent.apply_scenario({"run_id": run, "scenario": "STALE_BACKUP"})
+        self.tick(2)
+        self.assertTrue(self.operate("RECOVER_B"))                # fresh again, so A never degrades
+        self.assertEqual([self.quality() for _ in range(5)], [""] * 5)
+        self.agent.apply_scenario({"run_id": run, "scenario": "TRANSIENT"})
+        self.assertTrue(self.operate("RECOVER_A"))
+        self.assertEqual(self.quality(), "")
+
+    def test_fault_onset_is_recorded_once_per_effective_fault(self):
+        self.start_run()
+        self.operate("FAULT_B")
+        self.operate("FAULT_B")
+        first = self.tick(2)[0]
+        self.operate("RECOVER_B")
+        self.operate("FAULT_A")
+        self.operate("RECOVER_A")                                 # never reached a sample
+        self.tick()
+        faults = [m["event_id"] for m in self.log.records if m["stage"] == "FAULT_INJECTED"]
+        self.assertEqual(faults, [first["event_id"]])
+
+    def test_path_operation_keeps_an_armed_execution_failure(self):
+        run = self.start_run()
+        self.agent.apply_scenario({"run_id": run, "scenario": "EXECUTION_FAIL"})
+        self.operate("RECOVER_A")
+        self.operate("FAULT_A")
+        self.tick()
+        self.send_command()
+        self.agent.process_commands()
+        self.assertEqual(self.cse.payloads("acknowledgements")[-1]["status"], "FAILED")
+
+
 class CommandTests(AgentTestCase):
+    BACK = {"command_id": "cmd-2", "from_path": "B", "target_path": "A"}
+
+    def switched_to_b(self):
+        self.start_run()
+        self.tick()
+        first = self.send_command()
+        self.agent.process_commands()
+        self.tick()
+        return first
+
+    def test_switch_back_to_a_names_its_own_command(self):
+        first = self.switched_to_b()
+        self.send_command(**self.BACK)
+        self.assertEqual(self.agent.process_commands(), 1)
+        state, ack = self.cse.payloads("state")[-1], self.cse.payloads("acknowledgements")[-1]
+        assert_valid("state", state)
+        assert_valid("ack", ack)
+        self.assertEqual((state["active_path"], state["last_command_id"]), ("A", "cmd-2"))
+        self.assertEqual((ack["status"], ack["active_path"], ack["command_id"]), ("SUCCESS", "A", "cmd-2"))
+        # A late duplicate of the first command repeats its ACK and moves nothing.
+        self.cse.create_cin("commands", dict(first))
+        self.agent.process_commands()
+        acks = self.cse.payloads("acknowledgements")
+        self.assertEqual(acks[-1], acks[0])
+        self.assertEqual(self.agent.active_path, "A")
+        self.assertEqual(len([m for m in self.log.records if m["stage"] == "COMMAND_EXECUTED"]), 2)
+
+    def test_failed_switch_back_keeps_b_and_its_command(self):
+        self.switched_to_b()
+        self.agent.apply_scenario({"run_id": "run-1", "scenario": "FAULT_ALL"})
+        self.tick()
+        self.send_command(**self.BACK)
+        self.agent.process_commands()
+        state, ack = self.cse.payloads("state")[-1], self.cse.payloads("acknowledgements")[-1]
+        self.assertEqual((state["active_path"], state["last_command_id"]), ("B", "cmd-1"))
+        self.assertEqual((ack["status"], ack["active_path"]), ("FAILED", "B"))
+        self.assertIn("path A", ack["message"])
+
+    def test_command_from_the_wrong_path_or_to_the_same_path_is_rejected(self):
+        self.start_run()
+        self.tick()
+        self.send_command(**self.BACK)                            # the Device is on A
+        self.send_command(command_id="cmd-3", target_path="A")
+        self.send_command(command_id="cmd-4", target_path="C")
+        self.agent.process_commands()
+        self.assertEqual(self.cse.payloads("acknowledgements"), [])
+        self.assertEqual(self.agent.active_path, "A")
+
     def test_success_publishes_state_then_ack_once(self):
         run = self.start_run()
         self.agent.apply_scenario({"run_id": run, "scenario": "PERSISTENT"})

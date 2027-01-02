@@ -1,0 +1,10 @@
+Package version: 5.1 (scripts and documentation)
+Image version  : 5 (unchanged)
+Image          : localhost/om2m-failover-demo:5 (linux/amd64)
+Image ID       : bef7f9c3b3dbf088cd3c14523dc7b5b86314f06dc2d5f4d91d46c7334b31df20
+Archive        : om2m-failover-demo-v5-amd64.tar.gz
+Archive SHA256 : 4b13aa347822f19f24934724b9ff3ef253e2567352422800ece434b6b98dd8ba
+Image source   : commit e20aa041239d0d70f3d05219553a5d700e1de236
+OM2M           : Eclipse OM2M 1.4.1 (official release)
+Verified on    : Linux with Podman 6.2.1 and Docker Engine 29.10.2; Windows 10 with Podman 6.2.1 and WSL 2
+Not verified   : Docker Desktop on Windows; Ctrl+C in the Windows launcher (stop.ps1 is verified)

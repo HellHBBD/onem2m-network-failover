@@ -20,13 +20,23 @@
         "RECOVERY",
         "ACK_DROP",
         "EXECUTION_FAIL",
-        "ACK_NOTIFY_DROP"
+        "ACK_NOTIFY_DROP",
+        "FAULT_A",
+        "FAULT_B",
+        "FAULT_ALL",
+        "RECOVER_A",
+        "RECOVER_B",
+        "RECOVER_ALL"
       ]
     },
     "applied_at": {
       "type": "string",
       "format": "date-time",
       "pattern": "Z$"
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "Path operations only: false when every named path already had the requested quality."
     }
   },
   "required": [
@@ -34,5 +44,8 @@
     "scenario",
     "applied_at"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {"properties": {"scenario": {"enum": ["FAULT_A", "FAULT_B", "FAULT_ALL", "RECOVER_A", "RECOVER_B", "RECOVER_ALL"]}}},
+  "then": {"required": ["changed"]},
+  "else": {"properties": {"changed": false}}
 }
